@@ -474,3 +474,14 @@ test("disabled virtual displays reject stale JS options before native dispatch",
   assert.equal(restored.isError, false);
   assert.equal(native.calls.at(-1).arguments.window_placement, "restore");
 });
+
+test("getApp binds the PID for observation and subsequent actions", async () => {
+  const native = mockNative();
+  const session = new PersistentJavaScriptSession({ native });
+  const result = await session.run('var pinned = await cua.getApp("Text", {pid: 99}); await pinned.click(1); await pinned.getAXState();');
+  assert.equal(result.isError, false);
+  assert.deepEqual(native.calls.map(c => c.arguments.pid), [99, 99, 99]);
+  const invalid = await session.run('await cua.getApp("Text", {pid: "99"})');
+  assert.equal(invalid.isError, true);
+  assert.equal(native.calls.length, 3);
+});

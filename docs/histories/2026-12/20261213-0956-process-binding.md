@@ -11,3 +11,7 @@ Real dual-browser acceptance and deployment belong to the release owner.
 
 An isolated snapshot command had been forwarded to an older installed
 agent. Snapshot now uses the same executable-identity check as call/MCP.
+
+The JavaScript binding carries the same PID through initial observation and
+follow-up actions. Explicit PID calls disable global pointer delivery,
+including when global pointer fallbacks are enabled by the operator.

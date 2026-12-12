@@ -66,6 +66,15 @@ final class ProcessBindingTests: XCTestCase {
         }
     }
 
+    func testPinnedPIDDisablesGlobalPointerEvenIfEnabled() {
+        let env = ["OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS": "1"]
+        XCTAssertTrue(globalPointerFallbacksEnabled(environment: env))
+        AppDiscovery.$requestedPID.withValue(99) {
+            XCTAssertFalse(globalPointerFallbacksEnabled(environment: env))
+            XCTAssertEqual(dragDeliveryPath(environment: env), .appPost)
+        }
+    }
+
     func testSnapshotPIDCLI() throws {
         XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "--pid", "99", "Twin"]),
                        .snapshot(app: "Twin", pid: 99))

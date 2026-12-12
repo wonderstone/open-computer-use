@@ -49,6 +49,9 @@ func validateClickMethod(
         throw ComputerUseError.message("click_method 'accessibility' requires element_index")
     }
 
+    if method == .global, AppDiscovery.requestedPID != nil {
+        throw ComputerUseError.invalidArguments("click_method 'global' cannot target a specific pid")
+    }
     if method == .global, !globalPointerFallbacksEnabled(environment: environment) {
         throw ComputerUseError.message(
             "click_method 'global' requires OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1 because it may move the system pointer and change foreground focus"
@@ -242,6 +245,8 @@ func inputFallbackDebugEnabled(environment: [String: String]) -> Bool {
 }
 
 func globalPointerFallbacksEnabled(environment: [String: String]) -> Bool {
+    // Desktop-wide HID cannot guarantee the requested process receives the event.
+    guard AppDiscovery.requestedPID == nil else { return false }
     guard let rawValue = environment["OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS"]?
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .lowercased()
