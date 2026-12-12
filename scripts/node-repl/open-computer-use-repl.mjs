@@ -42,7 +42,7 @@ The runtime exposes an asynchronous app-bound API:
 - \`await app.getAXState({ emit?, textLimit?, maxTreeNodes?, maxTreeDepth?, windowPlacement? })\`
 - \`await app.getScreenshot({ emit? })\`
 - \`await app.getAXStateAndScreenshot(options?)\`
-- Optional observation on macOS, Windows and Linux: \`app.getScreenshot({ includeAX: false })\` skips AX/focus/selection and invalidates prior element indexes; refresh AX before element actions. \`app.getAXState({ includeScreenshot: false })\` skips capture; screenshot-coordinate actions require a fresh screenshot. Omitted options retain full native observation.
+- Optional observation on macOS, Windows and Linux: \`app.getScreenshot({ includeAX: false })\` skips AX/focus/selection and invalidates prior element indexes; refresh AX before element actions. \`app.getAXState({ includeScreenshot: false })\` skips capture; screenshot-coordinate actions require a fresh screenshot. On macOS, request a screenshot explicitly with getScreenshot or getAXStateAndScreenshot before coordinate actions.
 - \`await app.click(elementIndexOrPoint, { mouseButton?, clickCount?, clickMethod? })\`
 - \`await app.scroll(elementIndex, direction, pages?)\`
 - \`await app.drag([fromX, fromY], [toX, toY])\`
@@ -353,7 +353,7 @@ export function createCuaApi(native, activeOutput) {
         return text;
       },
       async getScreenshot(options = {}) {
-        const result = await call("get_app_state", { app, ...optionsToSnapshotArgs(options), text_limit: 1 });
+        const result = await call("get_app_state", { app, include_screenshot: true, ...optionsToSnapshotArgs(options), text_limit: 1 });
         const image = toolResultImages(result)[0];
         if (!image) throw new Error(`Screenshot unavailable for ${app}`);
         const bytes = Buffer.from(image.data, "base64");
@@ -361,7 +361,7 @@ export function createCuaApi(native, activeOutput) {
         return bytes;
       },
       async getAXStateAndScreenshot(options = {}) {
-        const result = await call("get_app_state", { app, ...optionsToSnapshotArgs(options) });
+        const result = await call("get_app_state", { app, include_screenshot: true, ...optionsToSnapshotArgs(options) });
         const state = toolResultText(result);
         const images = toolResultImages(result);
         await emitText(state, options);

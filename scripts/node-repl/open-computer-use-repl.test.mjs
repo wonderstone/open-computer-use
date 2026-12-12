@@ -116,9 +116,9 @@ for (const Session of [PersistentJavaScriptSession, WorkerJavaScriptSession]) {
     `);
     assert.equal(result.isError, false);
     assert.deepEqual(native.calls.map(call => call.arguments), [
-      { app: "Text", include_ax: false, text_limit: 1 },
+      { app: "Text", include_ax: false, include_screenshot: true, text_limit: 1 },
       { app: "Text", include_screenshot: false },
-      { app: "Text", text_limit: 1 },
+      { app: "Text", include_screenshot: true, text_limit: 1 },
       { app: "Text" },
     ]);
     const count = native.calls.length;
@@ -171,11 +171,11 @@ test("app-bound API forwards explicitly enabled background-operation options", a
   });
   assert.deepEqual(native.calls[2], {
     name: "get_app_state",
-    arguments: { app: "Text", window_placement: "keep", text_limit: 1 },
+    arguments: { app: "Text", window_placement: "keep", include_screenshot: true, text_limit: 1 },
   });
   assert.deepEqual(native.calls[3], {
     name: "get_app_state",
-    arguments: { app: "Text", window_placement: "restore" },
+    arguments: { app: "Text", include_screenshot: true, window_placement: "restore" },
   });
   assert.deepEqual(native.calls[4], {
     name: "type_text",

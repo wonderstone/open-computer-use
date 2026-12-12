@@ -211,9 +211,9 @@ public func openComputerUseHelpText(command: String? = nil) -> String {
 
         Options:
           --include-ax         Include AX/focus/selection (true by default). False invalidates prior indexes.
-          --include-screenshot Include screenshot capture (true by default). At least one channel must be true.
+          --include-screenshot Include screenshot capture (false by default). At least one channel must be true.
           --text-limit         Override the default 500 character text limit. Use `max` for full text.
-          --max-tree-nodes     Override the default 1200 node accessibility tree budget.
+          --max-tree-nodes     Override the default 240 node accessibility tree budget.
           --max-tree-depth     Override the default 64 level accessibility tree depth.
 
         Print the current accessibility snapshot for the target app.

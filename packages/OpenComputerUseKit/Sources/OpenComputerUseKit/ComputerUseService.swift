@@ -702,7 +702,11 @@ public final class ComputerUseService {
     private var invalidatedSnapshotAliases: Set<String> = []
     // Read per call: the app agent applies the caller's OPEN_COMPUTER_USE_* variables
     // for the duration of each request.
-    private var actionReadBack: Bool { actionReadBackEnabled(environment: ProcessInfo.processInfo.environment) }
+    private var actionReadBack: Bool {
+        !suppressBatchReadBack && actionReadBackEnabled(environment: ProcessInfo.processInfo.environment)
+    }
+    private var batchActionWindow: BatchWindow?
+    private var suppressBatchReadBack = false
 
     // Targeted-lookup registry. `query` stores each match here keyed by a high,
     // monotonic element index; the existing element actions resolve that index to
@@ -719,6 +723,34 @@ public final class ComputerUseService {
     public func clearQueryIndexes() { targetedElements.clear() }
 
     public init() {}
+
+    func currentBatchWindow(app query: String) throws -> BatchWindow {
+        let app = try AppDiscovery.resolveRunning(query)
+        if app.name == FixtureBridge.appName {
+            return BatchWindow(app: TargetedAppIdentity(app: app), id: nil)
+        }
+        try requireUsableComputerUseSession()
+        let context = try SnapshotBuilder.resolveTargetWindow(for: app)
+        return BatchWindow(app: TargetedAppIdentity(app: app), id: context.windowID)
+    }
+
+    func withBatchActionWindow<T>(_ window: BatchWindow?, suppressReadBack: Bool, _ action: () throws -> T) rethrows -> T {
+        batchActionWindow = window
+        suppressBatchReadBack = suppressReadBack
+        defer {
+            batchActionWindow = nil
+            suppressBatchReadBack = false
+        }
+        return try action()
+    }
+
+    private func validateBatchActionWindow(for snapshot: AppSnapshot) throws {
+        guard let batchActionWindow else { return }
+        let current = BatchWindow(app: TargetedAppIdentity(app: snapshot.app), id: snapshot.targetWindowID)
+        guard current == batchActionWindow, current.id != nil || snapshot.mode == .fixture else {
+            throw ComputerUseError.stateUnavailable("The action's observation belongs to a different window. Observe the current window before continuing.")
+        }
+    }
 
     /// An action's result reads the window back, so the app gets a beat to redraw
     /// first. Without read-back nothing is read, so there is no wait.
@@ -866,6 +898,8 @@ public final class ComputerUseService {
             moveVisualCursor(to: cursorTarget)
 
             do {
+                let start = TimingLog.now()
+                defer { TimingLog.log("click.delivery", since: start) }
                 switch clickMethod {
                 case .auto:
                     if !(try performAXClickSequence(
@@ -928,6 +962,8 @@ public final class ComputerUseService {
             moveVisualCursor(to: cursorTarget)
 
             do {
+                let start = TimingLog.now()
+                defer { TimingLog.log("click.delivery", since: start) }
                 switch clickMethod {
                 case .auto:
                     let candidates = try clickCandidates(at: point, in: snapshot)
@@ -982,6 +1018,7 @@ public final class ComputerUseService {
         let result = try actionResult(for: query, recoveryPolicy: clickActionSnapshotRecoveryPolicy(for: clickMethod))
         guard let note = pendingClickDeliveryNote else { return result }
         pendingClickDeliveryNote = nil
+        if batchActionWindow != nil { throw ComputerUseError.stateUnavailable(note) }
         return appendingResultNote(note, to: result)
     }
 
@@ -1099,6 +1136,7 @@ public final class ComputerUseService {
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.typeTextWithSkyLight(text, windowID: target.windowID, pid: target.pid)
+            if suppressBatchReadBack { return .text("ok") }
             return snapshotResult(
                 for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
                 style: .actionResult
@@ -1145,6 +1183,7 @@ public final class ComputerUseService {
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.pressKeyWithSkyLight(key, windowID: target.windowID, pid: target.pid)
+            if suppressBatchReadBack { return .text("ok") }
             return snapshotResult(
                 for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
                 style: .actionResult
@@ -1364,7 +1403,9 @@ public final class ComputerUseService {
             let target = try targetedElements.resolve(index, app: TargetedAppIdentity(app: app))
             do {
                 let (context, record) = try SnapshotBuilder.currentGeometry(of: target.record, in: target.context, criteria: target.criteria)
-                return liteSnapshot(context: context, elements: [index: record])
+                let snapshot = liteSnapshot(context: context, elements: [index: record])
+                try validateBatchActionWindow(for: snapshot)
+                return snapshot
             } catch {
                 targetedElements.remove(index)
                 throw error
@@ -1408,7 +1449,12 @@ public final class ComputerUseService {
                     throw error
                 }
             }
+            try validateBatchActionWindow(for: snapshot)
             return snapshot
+        }
+
+        if batchActionWindow != nil {
+            throw ComputerUseError.stateUnavailable("Observe the app before using a batch action.")
         }
 
         if invalidatedSnapshotAliases.contains(query.lowercased()) {

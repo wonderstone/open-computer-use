@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>OCU Harness</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f2f5f8; color: #172532; font: 16px system-ui; }
+  header { position: absolute; top: 18px; left: 20px; pointer-events: none; z-index: 1; }
+  main { padding: 52px 20px 12px; }
+  ol { max-height: 270px; overflow: auto; padding-left: 24px; }
+  button { font: inherit; margin: 2px 3px; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<header></header>
+<main></main>
+<script>
+  const { scenario, side, phase } = Object.fromEntries(new URLSearchParams(location.search));
+  document.title = scenario === 'same_title' ? 'OCU Harness Twin' : 'OCU Harness';
+  document.querySelector('header').textContent = `${phase}-${side}`;
+  const main = document.querySelector('main');
+
+  function button(label, action = () => {}) {
+    const node = document.createElement('button');
+    node.textContent = label;
+    node.addEventListener('click', event => {
+      window.recordFixtureClick(label, event.isTrusted);
+      action();
+    });
+    return node;
+  }
+
+  if (scenario === 'dynamic_list') {
+    const list = document.createElement('ol');
+    main.append(list);
+    const row = node => {
+      const item = document.createElement('li');
+      item.append(node);
+      list.append(item);
+      return item;
+    };
+    const rotate = row(button('Rotate Rows', () => list.insertBefore(list.children[2], rotate)));
+    row(button('Choose Cedar'));
+    for (let number = 1; number <= 160; number++) row(button(`Decoy row ${number}`));
+  } else if (scenario === 'same_title') {
+    main.append(button('Record First'), button('Record Second'));
+  } else if (scenario === 'sparse_canvas') {
+    main.remove();
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('aria-label', 'Painted controls');
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+    document.body.append(canvas);
+    const context = canvas.getContext('2d');
+    const targets = [
+      { label: 'canvas-green', x: 0.30, y: 0.30, color: '#08754e' },
+      { label: 'canvas-blue', x: 0.70, y: 0.65, color: '#174d9e' },
+    ];
+    const targetSize = 35;
+    for (const target of targets) {
+      context.fillStyle = target.color;
+      context.fillRect(target.x * canvas.width - targetSize, target.y * canvas.height - targetSize,
+        targetSize * 2, targetSize * 2);
+    }
+    canvas.addEventListener('click', event => {
+      const target = targets.find(({ x, y }) =>
+        Math.abs(event.offsetX - x * canvas.width) <= targetSize &&
+        Math.abs(event.offsetY - y * canvas.height) <= targetSize);
+      window.recordFixtureClick(target?.label ?? 'canvas-background', event.isTrusted, [event.offsetX, event.offsetY, canvas.width, canvas.height]);
+    });
+  }
+</script>

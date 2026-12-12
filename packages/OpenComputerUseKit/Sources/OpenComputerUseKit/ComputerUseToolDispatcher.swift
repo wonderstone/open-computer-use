@@ -53,6 +53,16 @@ public final class ComputerUseToolDispatcher {
 
     private func dispatchTool(name: String, arguments: [String: Any]) throws -> ToolCallResult {
         switch name {
+        case "batch":
+            return try ComputerUseBatch.run(
+                arguments: arguments,
+                toolDefinitions: ToolDefinitions.all,
+                currentWindow: service.currentBatchWindow
+            ) { step, window, suppressReadBack in
+                try service.withBatchActionWindow(window, suppressReadBack: suppressReadBack) {
+                    try self.callTool(name: step.tool, arguments: step.arguments)
+                }
+            }
         case "list_apps":
             return service.listApps()
         case "query":
@@ -166,7 +176,7 @@ public final class ComputerUseToolDispatcher {
     }
 
     private func strictObservationBool(_ key: String, in arguments: [String: Any]) throws -> Bool {
-        guard let value = arguments[key] else { return true }
+        guard let value = arguments[key] else { return key == "include_ax" }
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
             throw ComputerUseError.invalidArguments("\(key) must be a boolean")
         }

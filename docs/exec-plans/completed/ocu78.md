@@ -1,0 +1,2 @@
+# macOS MCP prototype #78
+Compile a clean baseline. In parallel design a four-scenario benchmark and add bounded same-app batch dispatch. Default to compact AX. Preserve explicit screenshots for JS and native clients. Stop at the first failure, with no automatic replay. Compare actual fixture events before considering latency. Keep semantic references, automatic outcome verification and OCR for later. No installation or release.

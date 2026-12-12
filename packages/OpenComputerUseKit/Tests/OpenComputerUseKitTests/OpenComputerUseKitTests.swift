@@ -288,10 +288,11 @@ final class OpenComputerUseKitTests: XCTestCase {
     }
 
     func testToolDefinitionCount() {
-        XCTAssertEqual(ToolDefinitions.all.count, 11)
+        XCTAssertEqual(ToolDefinitions.all.count, 12)
         XCTAssertEqual(
             ToolDefinitions.all.map(\.name).sorted(),
             [
+                "batch",
                 "click",
                 "drag",
                 "get_app_state",
@@ -805,7 +806,7 @@ final class OpenComputerUseKitTests: XCTestCase {
 
         XCTAssertEqual(
             tools["get_app_state"]?.description,
-            "Start an app use session if needed, then get the state of the app's key window and return a screenshot and accessibility tree. This must be called once per assistant turn before interacting with the app. This tool is part of plugin `Computer Use`."
+            "Start an app use session if needed, then get the state of the app's key window and return compact accessibility text. Request include_screenshot=true for an image. This must be called once per assistant turn before interacting with the app. This tool is part of plugin `Computer Use`."
         )
         XCTAssertTrue(tools["press_key"]?.description.contains("xdotool") == true)
         XCTAssertEqual(
@@ -1268,11 +1269,11 @@ final class OpenComputerUseKitTests: XCTestCase {
     }
 
     func testAccessibilityTreeBudgetAllowsDeepElectronWebViews() {
-        XCTAssertEqual(accessibilityTreeMaxNodeCount, 1200)
+        XCTAssertEqual(accessibilityTreeMaxNodeCount, 240)
         XCTAssertEqual(accessibilityTreeMaxDepth, 64)
         XCTAssertTrue(shouldContinueRendering(nextIndex: 120, depth: 16))
-        XCTAssertTrue(shouldContinueRendering(nextIndex: 1199, depth: 63))
-        XCTAssertFalse(shouldContinueRendering(nextIndex: 1200, depth: 20))
+        XCTAssertTrue(shouldContinueRendering(nextIndex: 239, depth: 63))
+        XCTAssertFalse(shouldContinueRendering(nextIndex: 240, depth: 20))
         XCTAssertFalse(shouldContinueRendering(nextIndex: 120, depth: 64))
         let customLimits = AccessibilityTreeLimits(maxNodeCount: 3000, maxDepth: 96)
         XCTAssertTrue(shouldContinueRendering(nextIndex: 1200, depth: 64, limits: customLimits))
@@ -1768,29 +1769,31 @@ final class OpenComputerUseKitTests: XCTestCase {
         XCTAssertEqual(adaptiveCursorTempo(previous: 1, gap: 0, floor: 1), 1, "floor 1 turns the speed-up off")
     }
 
+    @MainActor
     func testVisualCursorActionsFromAToolThreadPlayInOrderWithoutBlockingIt() {
-        nonisolated(unsafe) var played: [String] = []
+        @MainActor final class Events { var played: [String] = [] }
+        let events = Events()
         nonisolated(unsafe) var callerBlockedMs = Double.infinity
         let drained = expectation(description: "cursor queue drained")
 
         Thread.detachNewThread {
             let start = TimingLog.now()
             VisualCursorSupport.performOnMain {
-                played.append("first start")
+                events.played.append("first start")
                 // Animations pump the run loop; the next action must not start inside one.
                 let end = Date().addingTimeInterval(0.2)
                 while Date() < end {
                     RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(1 / 120))
                 }
-                played.append("first end")
+                events.played.append("first end")
             }
-            VisualCursorSupport.performOnMain { played.append("second") }
+            VisualCursorSupport.performOnMain { events.played.append("second") }
             callerBlockedMs = (TimingLog.now() - start) * 1000
             VisualCursorSupport.performOnMain { drained.fulfill() }
         }
         wait(for: [drained], timeout: 5)
 
-        XCTAssertEqual(played, ["first start", "first end", "second"])
+        XCTAssertEqual(events.played, ["first start", "first end", "second"])
         XCTAssertLessThan(callerBlockedMs, 100, "the tool thread must not wait for the animation")
     }
 

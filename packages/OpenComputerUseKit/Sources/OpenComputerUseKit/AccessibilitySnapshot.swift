@@ -56,7 +56,7 @@ enum SnapshotRecoveryPolicy: Equatable {
 }
 
 public struct AccessibilityTreeLimits: Equatable, Sendable {
-    public static let defaultMaxNodeCount = 1200
+    public static let defaultMaxNodeCount = 240
     public static let defaultMaxDepth = 64
     public static let defaults = AccessibilityTreeLimits(
         maxNodeCount: defaultMaxNodeCount,
@@ -676,7 +676,7 @@ private struct WindowCapture {
 
     func screenshotResult() -> ScreenshotEncodingResult {
         guard let image else { return ScreenshotEncodingResult(data: nil, note: nil) }
-        return encodeScreenshot(for: image, config: imageConfig)
+        return TimingLog.measure("snapshot.encode") { encodeScreenshot(for: image, config: imageConfig) }
     }
 
 }
