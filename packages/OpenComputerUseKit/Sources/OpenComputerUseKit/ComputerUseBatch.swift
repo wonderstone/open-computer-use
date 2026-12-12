@@ -59,7 +59,13 @@ enum ComputerUseBatch {
                     return try response(completed: completed, failedStep: index + 1,
                                         reason: result.textContent, currentWindow: try? currentWindow(app))
                 }
-                completed.append(["step": index + 1, "tool": step.tool])
+                var receipt: [String: Any] = ["step": index + 1, "tool": step.tool]
+                if step.tool == "click", let note = result.content.last(where: {
+                    ($0.dictionary["text"] as? String)?.hasPrefix("click_observation=") == true
+                })?.dictionary["text"] as? String {
+                    receipt["observation"] = String(note.dropFirst("click_observation=".count))
+                }
+                completed.append(receipt)
                 if final { finalContent = result.content }
             } catch let failure as BatchObservationFailure {
                 completed.append(["step": index + 1, "tool": step.tool])

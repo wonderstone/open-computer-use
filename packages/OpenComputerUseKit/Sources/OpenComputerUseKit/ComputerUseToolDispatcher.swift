@@ -75,7 +75,13 @@ public final class ComputerUseToolDispatcher {
                 maxNodes: try optionalPositiveInt("max_nodes", in: arguments) ?? 500,
                 windowID: try validatedQueryWindowID(arguments["window_id"])
             )
-            return .text(try renderedQueryMatches(matches))
+            return .text(try renderedObservation(matches))
+        case "ocr":
+            let app = try requireString("app", in: arguments)
+            guard let windowID = try validatedQueryWindowID(arguments["window_id"]) else {
+                throw ComputerUseError.missingArgument("window_id")
+            }
+            return .text(try renderedObservation(service.ocr(app: app, windowID: windowID)))
         case "get_app_state":
             return try service.getAppState(
                 app: requireString("app", in: arguments),
@@ -192,11 +198,10 @@ public final class ComputerUseToolDispatcher {
         }
     }
 
-    /// Machine-readable matches with explicit completeness metadata.
-    private func renderedQueryMatches(_ matches: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: matches, options: [.sortedKeys])
+    private func renderedObservation(_ observation: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: observation, options: [.sortedKeys])
         guard let text = String(data: data, encoding: .utf8) else {
-            throw ComputerUseError.stateUnavailable("Query response could not be encoded")
+            throw ComputerUseError.stateUnavailable("Observation response could not be encoded")
         }
         return text
     }

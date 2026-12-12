@@ -201,7 +201,7 @@ enum OpenComputerUseSmokeSuite {
 
         let tools = try client.listTools()
         let expectedTools: Set<String> = [
-            "list_apps", "get_app_state", "query", "click", "perform_secondary_action",
+            "list_apps", "get_app_state", "query", "ocr", "click", "perform_secondary_action",
             "scroll", "drag", "type_text", "press_key", "set_value", "select_text", "batch",
         ]
         let toolNames = Set(tools.compactMap { $0["name"] as? String })

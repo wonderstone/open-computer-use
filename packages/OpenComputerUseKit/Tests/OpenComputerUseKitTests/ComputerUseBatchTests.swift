@@ -140,6 +140,25 @@ final class ComputerUseBatchTests: XCTestCase {
         }
     }
 
+    func testUnverifiedDeliveredClickStopsBeforeTypingWithoutReplay() throws {
+        for note in [clickFocusDeliveredUnverifiedNote, clickRowSelectionDeliveredUnverifiedNote] {
+            var calls = 0
+            let result = try ComputerUseBatch.run(
+                arguments: arguments([step("click", ["element_index": "7"]), step("type_text", ["text": "test"])]),
+                toolDefinitions: ToolDefinitions.all, currentWindow: { _ in self.window(7) },
+                call: { _, _, _ in
+                    calls += 1
+                    throw BatchObservationFailure(underlying: ComputerUseError.stateUnavailable(note))
+                })
+            let info = try summary(result)
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual(info["completed_steps"] as? Int, 1)
+            XCTAssertEqual(info["observation_error"] as? String, note)
+            XCTAssertNil(info["failed_step"])
+            XCTAssertFalse(result.isError)
+        }
+    }
+
     func testFinalObservationKeepsNormalContent() throws {
         let result = try ComputerUseBatch.run(
             arguments: arguments([step("press_key", ["key": "Return"]), step("get_app_state", ["include_screenshot": true])]),

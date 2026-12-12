@@ -48,7 +48,7 @@ public enum ToolDefinitions {
     private static let definitions: [ToolDefinition] = [
         ToolDefinition(
             name: "batch",
-            description: "Run 1–16 ordered steps against the app's current window. Observe it first and use existing element indexes or fresh screenshot coordinates (pixel clicks require click_method=sky_click). Steps share the app argument and stop at the first error or window change. A final get_app_state or query is optional. The result begins with JSON reporting completed steps, and on failure the 1-based failed step, reason and current window ID when available. An observation_error after delivery counts the action as completed. Verify separately and do not replay. Avoid batch pixel clicks on sparse Canvas until P2.",
+            description: "Run 1–16 ordered steps against the app's current window. Observe it first and use existing element indexes or fresh screenshot coordinates (pixel clicks require click_method=sky_click). Steps share the app argument and stop at the first error or window change. A final get_app_state or query is optional. The result begins with JSON reporting completed steps, and on failure the 1-based failed step, reason and current window ID when available. An observation_error after delivery counts the action as completed. Verify separately and do not replay. For Canvas, verify rendering first. A click observation reports a state change or unverified, never proof of success.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
@@ -128,6 +128,21 @@ public enum ToolDefinitions {
                     "window_id": positiveIntegerProperty(description: "Search this specific window (CGWindowID, 1–4294967295) instead of the app's current window."),
                 ],
                 required: ["app"]
+            )
+        ),
+        ToolDefinition(
+            name: "ocr",
+            description: "Explicit macOS vision fallback for text absent from accessibility. Recognizes English and Simplified Chinese locally in one pinned window's screenshot. Use query to obtain its window_id. Returns up to 100 matches and a truncation flag. Match centers are top-left screenshot pixels for a same-session coordinate click on that app. Re-observe after a layout change. A successful call refreshes screenshot state and invalidates prior element indexes.",
+            annotations: readOnlyAnnotations(),
+            inputSchema: objectSchema(
+                properties: [
+                    "app": stringProperty(description: "Running app name or bundle identifier"),
+                    "window_id": [
+                        "type": "integer", "minimum": 1, "maximum": Int(UInt32.max),
+                        "description": "Exact CGWindowID of the window to capture. Obtain it from query.",
+                    ],
+                ],
+                required: ["app", "window_id"]
             )
         ),
         ToolDefinition(
