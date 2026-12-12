@@ -25,6 +25,8 @@ permissions:
 
 jobs:
   release-metadata:
+    # Fork tags mark internal builds. Never auto-publish the upstream packages.
+    if: ${{ github.event_name != 'push' || github.repository == 'iFurySt/open-computer-use' }}
     runs-on: ubuntu-24.04
 
     steps:

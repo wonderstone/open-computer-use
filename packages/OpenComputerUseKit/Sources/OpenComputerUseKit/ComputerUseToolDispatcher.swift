@@ -53,6 +53,16 @@ public final class ComputerUseToolDispatcher {
 
     private func dispatchTool(name: String, arguments: [String: Any]) throws -> ToolCallResult {
         switch name {
+        case "batch":
+            return try ComputerUseBatch.run(
+                arguments: arguments,
+                toolDefinitions: ToolDefinitions.all,
+                currentWindow: service.currentBatchWindow
+            ) { step, window, suppressReadBack in
+                try service.withBatchActionWindow(window, suppressReadBack: suppressReadBack) {
+                    try self.callTool(name: step.tool, arguments: step.arguments)
+                }
+            }
         case "list_apps":
             return service.listApps()
         case "query":
@@ -65,7 +75,13 @@ public final class ComputerUseToolDispatcher {
                 maxNodes: try optionalPositiveInt("max_nodes", in: arguments) ?? 500,
                 windowID: try validatedQueryWindowID(arguments["window_id"])
             )
-            return .text(try renderedQueryMatches(matches))
+            return .text(try renderedObservation(matches))
+        case "ocr":
+            let app = try requireString("app", in: arguments)
+            guard let windowID = try validatedQueryWindowID(arguments["window_id"]) else {
+                throw ComputerUseError.missingArgument("window_id")
+            }
+            return .text(try renderedObservation(service.ocr(app: app, windowID: windowID)))
         case "get_app_state":
             return try service.getAppState(
                 app: requireString("app", in: arguments),
@@ -166,7 +182,7 @@ public final class ComputerUseToolDispatcher {
     }
 
     private func strictObservationBool(_ key: String, in arguments: [String: Any]) throws -> Bool {
-        guard let value = arguments[key] else { return true }
+        guard let value = arguments[key] else { return key == "include_ax" }
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
             throw ComputerUseError.invalidArguments("\(key) must be a boolean")
         }
@@ -182,11 +198,10 @@ public final class ComputerUseToolDispatcher {
         }
     }
 
-    /// Machine-readable matches with explicit completeness metadata.
-    private func renderedQueryMatches(_ matches: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: matches, options: [.sortedKeys])
+    private func renderedObservation(_ observation: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: observation, options: [.sortedKeys])
         guard let text = String(data: data, encoding: .utf8) else {
-            throw ComputerUseError.stateUnavailable("Query response could not be encoded")
+            throw ComputerUseError.stateUnavailable("Observation response could not be encoded")
         }
         return text
     }

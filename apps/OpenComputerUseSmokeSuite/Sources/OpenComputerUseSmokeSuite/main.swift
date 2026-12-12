@@ -35,7 +35,7 @@ final class MCPClient {
         _ = try request(method: "initialize", params: [
             "clientInfo": [
                 "name": "OpenComputerUseSmokeSuite",
-                "version": "1.1.6",
+                "version": "1.2.0",
             ],
             "capabilities": [:],
             "protocolVersion": "2025-03-26",
@@ -201,8 +201,8 @@ enum OpenComputerUseSmokeSuite {
 
         let tools = try client.listTools()
         let expectedTools: Set<String> = [
-            "list_apps", "get_app_state", "query", "click", "perform_secondary_action",
-            "scroll", "drag", "type_text", "press_key", "set_value", "select_text",
+            "list_apps", "get_app_state", "query", "ocr", "click", "perform_secondary_action",
+            "scroll", "drag", "type_text", "press_key", "set_value", "select_text", "batch",
         ]
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
         guard tools.count == expectedTools.count, toolNames == expectedTools else {
@@ -229,6 +229,7 @@ enum OpenComputerUseSmokeSuite {
         try expect(parseCounterValue(state) == initialCounter + 1, "click should increment the counter")
 
         print("4. click coordinate")
+        state = try client.callTool("get_app_state", arguments: ["app": appName, "include_screenshot": true])
         index = parseElementIndex(state)
         let buttonFrame = index["fixture-increment"]!.frame
         state = try client.callTool("click", arguments: [
@@ -255,6 +256,8 @@ enum OpenComputerUseSmokeSuite {
         try expect(state.contains("set-value-ok"), "set_value should update the text field")
 
         print("7. type_text")
+        state = try client.callTool("get_app_state", arguments: ["app": appName, "include_screenshot": true])
+        index = parseElementIndex(state)
         let inputFrame = index["fixture-input"]!.frame
         _ = try client.callTool("click", arguments: [
             "app": appName,
@@ -277,6 +280,7 @@ enum OpenComputerUseSmokeSuite {
         try expect(state.contains("Selected text: [value-ok]"), "select_text should select the requested text inside the text field")
 
         print("9. press_key")
+        state = try client.callTool("get_app_state", arguments: ["app": appName, "include_screenshot": true])
         index = parseElementIndex(state)
         let keyCaptureFrame = index["fixture-key-capture"]!.frame
         _ = try client.callTool("click", arguments: [
@@ -302,6 +306,7 @@ enum OpenComputerUseSmokeSuite {
         try expect(!state.contains("Scroll offset: 0"), "scroll should move the scroll view")
 
         print("11. drag")
+        state = try client.callTool("get_app_state", arguments: ["app": appName, "include_screenshot": true])
         index = parseElementIndex(state)
         let dragFrame = index["fixture-drag-pad"]!.frame
         state = try client.callTool("drag", arguments: [

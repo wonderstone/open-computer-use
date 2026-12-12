@@ -47,6 +47,32 @@ public enum ToolDefinitions {
 
     private static let definitions: [ToolDefinition] = [
         ToolDefinition(
+            name: "batch",
+            description: "Run 1–16 ordered steps against the app's current window. Observe it first and use existing element indexes or fresh screenshot coordinates (pixel clicks require click_method=sky_click). Steps share the app argument and stop at the first error or window change. A final get_app_state or query is optional. The result begins with JSON reporting completed steps, and on failure the 1-based failed step, reason and current window ID when available. An observation_error after delivery counts the action as completed. Verify separately and do not replay. For Canvas, verify rendering first. A click observation reports a state change or unverified, never proof of success.",
+            annotations: defaultAnnotations(),
+            inputSchema: objectSchema(
+                properties: [
+                    "app": stringProperty(description: "App name or bundle identifier, shared by all steps"),
+                    "steps": [
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": ComputerUseBatch.maximumSteps,
+                        "items": objectSchema(
+                            properties: [
+                                "tool": stringProperty(description: "Operation to run", enumValues: ComputerUseBatch.tools.sorted()),
+                                "arguments": [
+                                    "type": "object",
+                                    "description": "Arguments from the operation's own input schema, omitting app.",
+                                ],
+                            ],
+                            required: ["tool", "arguments"]
+                        ),
+                    ],
+                ],
+                required: ["app", "steps"]
+            )
+        ),
+        ToolDefinition(
             name: "click",
             description: "Click an element by index or pixel coordinates from screenshot. This tool is part of plugin `Computer Use`.",
             annotations: defaultAnnotations(),
@@ -105,16 +131,31 @@ public enum ToolDefinitions {
             )
         ),
         ToolDefinition(
+            name: "ocr",
+            description: "Explicit macOS vision fallback for text absent from accessibility. Recognizes English and Simplified Chinese locally in one pinned window's screenshot. Use query to obtain its window_id. Returns up to 100 matches and a truncation flag. Match centers are top-left screenshot pixels for a same-session coordinate click on that app. Re-observe after a layout change. A successful call refreshes screenshot state and invalidates prior element indexes.",
+            annotations: readOnlyAnnotations(),
+            inputSchema: objectSchema(
+                properties: [
+                    "app": stringProperty(description: "Running app name or bundle identifier"),
+                    "window_id": [
+                        "type": "integer", "minimum": 1, "maximum": Int(UInt32.max),
+                        "description": "Exact CGWindowID of the window to capture. Obtain it from query.",
+                    ],
+                ],
+                required: ["app", "window_id"]
+            )
+        ),
+        ToolDefinition(
             name: "get_app_state",
-            description: "Start an app use session if needed, then get the state of the app's key window and return a screenshot and accessibility tree. This must be called once per assistant turn before interacting with the app. This tool is part of plugin `Computer Use`.",
+            description: "Start an app use session if needed, then get the state of the app's key window and return compact accessibility text. Request include_screenshot=true for an image. This must be called once per assistant turn before interacting with the app. This tool is part of plugin `Computer Use`.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [
                     "include_ax": ["type": "boolean", "default": true, "description": "Include accessibility tree, focus and selection. False skips collection and invalidates previous element indexes; read AX again before element actions."],
-                    "include_screenshot": ["type": "boolean", "default": true, "description": "Capture and return a screenshot. False skips capture and encoding; screenshot-coordinate actions require a fresh screenshot."],
+                    "include_screenshot": ["type": "boolean", "default": false, "description": "Capture and return a screenshot. False skips capture and encoding; screenshot-coordinate actions require a fresh screenshot."],
                     "app": stringProperty(description: "App name or bundle identifier"),
                     "text_limit": textLimitProperty(description: "Maximum text characters to return. Use \"max\" for full text. Defaults to 500."),
-                    "max_tree_nodes": positiveIntegerProperty(description: "Maximum accessibility tree nodes to render. Defaults to 1200."),
+                    "max_tree_nodes": positiveIntegerProperty(description: "Maximum accessibility tree nodes to render. Defaults to 240. Increase if truncated."),
                     "max_tree_depth": positiveIntegerProperty(description: "Maximum accessibility tree depth to render. Defaults to 64."),
                     "window_placement": stringProperty(
                         description: "keep (default) leaves the window where it is. agent_display (macOS) parks the app's window on an invisible display owned by the agent so a covered or other-Space window renders, exposes its full tree and accepts input without touching the user's Space, focus or pointer; the window disappears from the user's desktop until restore or process exit. restore puts it back.",

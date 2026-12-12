@@ -17,6 +17,21 @@ final class SelectiveObservationTests: XCTestCase {
         return SnapshotBuilder.buildFixtureSnapshot(app: app(pid: pid, name: name), state: state, observation: options)
     }
 
+    func testPinnedCacheRejectsMatchingCaptureIDWithoutExactAXRoot() throws {
+        let service = ComputerUseService()
+        let old = snapshot()
+        service.rememberSnapshot(old, for: "test")
+        let wrong = AppSnapshot(app: old.app, windowTitle: "test", windowBounds: old.windowBounds,
+            targetWindowID: 7, targetWindowLayer: 0, screenshotData: nil, mode: .accessibility,
+            treeLines: ["wrong"], focusedSummary: nil, focusedElement: nil, selectedText: nil,
+            windowElement: nil, elements: [:])
+        let pin = BatchWindow(app: TargetedAppIdentity(app: old.app), id: 7)
+        try service.withBatchActionWindow(pin, suppressReadBack: false) {
+            XCTAssertThrowsError(try service.cacheValidatedSnapshot(wrong, for: "test"))
+        }
+        XCTAssertEqual(try service.currentSnapshot(for: "test").selectedText, old.selectedText)
+    }
+
     func testEmptyObservationFailsBeforeResolvingApp() {
         XCTAssertThrowsError(try ComputerUseService().getAppState(app: "missing-test-app",
             observation: .init(includeAX: false, includeScreenshot: false))) {
@@ -35,13 +50,13 @@ final class SelectiveObservationTests: XCTestCase {
         }
     }
 
-    func testSchemaHasMatchingFullDefaults() throws {
+    func testSchemaHasMatchingAXOnlyDefaults() throws {
         let tool = try XCTUnwrap(ToolDefinitions.all.first { $0.name == "get_app_state" })
         let properties = try XCTUnwrap(tool.inputSchema["properties"] as? [String: Any])
         for key in ["include_ax", "include_screenshot"] {
             let value = try XCTUnwrap(properties[key] as? [String: Any])
             XCTAssertEqual(value["type"] as? String, "boolean")
-            XCTAssertEqual(value["default"] as? Bool, true)
+            XCTAssertEqual(value["default"] as? Bool, key == "include_ax")
         }
     }
 
@@ -49,9 +64,10 @@ final class SelectiveObservationTests: XCTestCase {
         XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "TextEdit"]), .snapshot(app: "TextEdit"))
         XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "--include-screenshot", "false", "TextEdit"]),
                        .snapshot(app: "TextEdit", observation: .init(includeScreenshot: false)))
-        XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "TextEdit", "--include-ax", "FALSE"]),
-                       .snapshot(app: "TextEdit", observation: .init(includeAX: false)))
-        for args in [["--include-ax"], ["--include-screenshot", "0"], ["--include-ax", "no"],
+        XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "TextEdit", "--include-ax", "FALSE", "--include-screenshot", "true"]),
+                       .snapshot(app: "TextEdit", observation: .init(includeAX: false, includeScreenshot: true)))
+        XCTAssertFalse(SnapshotObservationOptions.defaults.includeScreenshot)
+        for args in [["--include-ax", "false"], ["--include-ax"], ["--include-screenshot", "0"], ["--include-ax", "no"],
                      ["--include-ax", "false", "--include-screenshot", "false"]] {
             XCTAssertThrowsError(try parseOpenComputerUseCLI(arguments: ["snapshot", "TextEdit"] + args))
         }
@@ -61,7 +77,7 @@ final class SelectiveObservationTests: XCTestCase {
         let full = snapshot()
         XCTAssertEqual(full.selectedText, "中文🙂")
         XCTAssertEqual(full.elements.count, 1)
-        let image = snapshot(options: .init(includeAX: false))
+        let image = snapshot(options: .init(includeAX: false, includeScreenshot: true))
         XCTAssertTrue(image.elements.isEmpty)
         XCTAssertTrue(image.treeLines.isEmpty)
         XCTAssertNil(image.focusedSummary)
@@ -79,7 +95,7 @@ final class SelectiveObservationTests: XCTestCase {
         service.rememberSnapshot(snapshot(), for: "older-query")
         service.rememberSnapshot(snapshot(), for: "ObservationFixture")
         service.rememberSnapshot(snapshot(pid: 99, name: "Other"), for: "Other")
-        service.rememberSnapshot(snapshot(pid: 43, options: .init(includeAX: false)), for: "ObservationFixture")
+        service.rememberSnapshot(snapshot(pid: 43, options: .init(includeAX: false, includeScreenshot: true)), for: "ObservationFixture")
         XCTAssertThrowsError(try service.currentSnapshot(for: "older-query"))
         XCTAssertThrowsError(try service.currentSnapshot(for: "42"))
         XCTAssertTrue(try service.currentSnapshot(for: "ObservationFixture").elements.isEmpty)

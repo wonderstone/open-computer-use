@@ -702,7 +702,11 @@ public final class ComputerUseService {
     private var invalidatedSnapshotAliases: Set<String> = []
     // Read per call: the app agent applies the caller's OPEN_COMPUTER_USE_* variables
     // for the duration of each request.
-    private var actionReadBack: Bool { actionReadBackEnabled(environment: ProcessInfo.processInfo.environment) }
+    private var actionReadBack: Bool {
+        !suppressBatchReadBack && actionReadBackEnabled(environment: ProcessInfo.processInfo.environment)
+    }
+    private var batchActionWindow: BatchWindow?
+    private var suppressBatchReadBack = false
 
     // Targeted-lookup registry. `query` stores each match here keyed by a high,
     // monotonic element index; the existing element actions resolve that index to
@@ -711,7 +715,7 @@ public final class ComputerUseService {
     // reassign one to a different control.
     private struct TargetedElement {
         let record: ElementRecord
-        let context: TargetedAX.WindowContext
+        let windowID: CGWindowID?
         let criteria: TargetedAX.Criteria
     }
     private let targetedElements = TargetedElementRegistry<TargetedElement>()
@@ -719,6 +723,37 @@ public final class ComputerUseService {
     public func clearQueryIndexes() { targetedElements.clear() }
 
     public init() {}
+
+    func currentBatchWindow(app query: String) throws -> BatchWindow {
+        let app = try AppDiscovery.resolveRunning(query)
+        if app.name == FixtureBridge.appName {
+            return BatchWindow(app: TargetedAppIdentity(app: app), id: nil)
+        }
+        try requireUsableComputerUseSession()
+        let context = try SnapshotBuilder.resolveTargetWindow(for: app)
+        return BatchWindow(app: TargetedAppIdentity(app: app), id: context.windowID)
+    }
+
+    func withBatchActionWindow<T>(_ window: BatchWindow?, suppressReadBack: Bool, _ action: () throws -> T) rethrows -> T {
+        batchActionWindow = window
+        suppressBatchReadBack = suppressReadBack
+        defer {
+            batchActionWindow = nil
+            suppressBatchReadBack = false
+        }
+        return try action()
+    }
+
+    private func validateBatchActionWindow(for snapshot: AppSnapshot) throws {
+        guard let batchActionWindow else { return }
+        let current = BatchWindow(app: TargetedAppIdentity(app: snapshot.app), id: snapshot.targetWindowID)
+        // Also verify snapshots obtained before the batch, which may have used title matching.
+        let exact = snapshot.windowElement.flatMap { SkyLightSPI.shared.windowID(for: $0) }
+        guard current == batchActionWindow,
+              snapshot.mode == .fixture || (exact != nil && exact == batchActionWindow.id) else {
+            throw ComputerUseError.stateUnavailable("The action's observation belongs to a different window. Observe the current window before continuing.")
+        }
+    }
 
     /// An action's result reads the window back, so the app gets a beat to redraw
     /// first. Without read-back nothing is read, so there is no wait.
@@ -737,7 +772,19 @@ public final class ComputerUseService {
             return .text("ok")
         }
 
-        return snapshotResult(for: try refreshSnapshot(for: query, recoveryPolicy: recoveryPolicy), style: .actionResult)
+        return try readAfterDelivery {
+            snapshotResult(for: try refreshSnapshot(for: query, recoveryPolicy: recoveryPolicy), style: .actionResult)
+        }
+    }
+
+    // Only the optional observation after successful input belongs in this scope.
+    // Delivery, identity and required effect checks must propagate their own errors.
+    func readAfterDelivery(_ observe: () throws -> ToolCallResult) throws -> ToolCallResult {
+        do { return try observe() }
+        catch {
+            guard batchActionWindow != nil else { throw error }
+            throw BatchObservationFailure(underlying: error)
+        }
     }
 
     public func listApps() -> ToolCallResult {
@@ -849,8 +896,12 @@ public final class ComputerUseService {
             return try actionResult(for: query)
         }
 
+        var observedTarget: AXUIElement?
+        let before: ClickObservation
         if let elementIndex {
             let record = try lookupElement(snapshot: snapshot, index: elementIndex)
+            observedTarget = record.element
+            before = ClickObservation(pid: snapshot.app.pid, target: observedTarget)
             try refuseDisabledControl(record, elementIndex: elementIndex)
             guard let windowPoint = clickPoint(for: record, snapshot: snapshot) else {
                 throw ComputerUseError.stateUnavailable("element \(elementIndex) has no clickable frame")
@@ -866,6 +917,8 @@ public final class ComputerUseService {
             moveVisualCursor(to: cursorTarget)
 
             do {
+                let start = TimingLog.now()
+                defer { TimingLog.log("click.delivery", since: start) }
                 switch clickMethod {
                 case .auto:
                     if !(try performAXClickSequence(
@@ -873,9 +926,9 @@ public final class ComputerUseService {
                         snapshot: snapshot,
                         button: button,
                         clickCount: clickCount,
-                        includeNearbyHitTesting: true,
                         allowActivationFallback: true
                     )) {
+                        try verifyIndexedHit(record, at: windowPoint, in: snapshot)
                         try performNonAXClickFallback(
                             at: targetPoint,
                             button: button,
@@ -890,7 +943,6 @@ public final class ComputerUseService {
                         snapshot: snapshot,
                         button: button,
                         clickCount: clickCount,
-                        includeNearbyHitTesting: true,
                         allowActivationFallback: true
                     ) else {
                         throw ComputerUseError.message(
@@ -898,6 +950,7 @@ public final class ComputerUseService {
                         )
                     }
                 case .appPost, .skyClick, .global:
+                    try verifyIndexedHit(record, at: windowPoint, in: snapshot)
                     try performExplicitMouseClick(
                         method: clickMethod,
                         at: targetPoint,
@@ -915,6 +968,8 @@ public final class ComputerUseService {
 
             pulseVisualCursor(at: cursorTarget, clickCount: clickCount, mouseButton: button)
         } else if let x, let y {
+            if batchActionWindow != nil { try ClickObservation.requirePixelReadiness(snapshot) }
+            before = ClickObservation(pid: snapshot.app.pid, target: nil)
             let screenshotPoint = CGPoint(x: x, y: y)
             let point = try screenshotPixelToWindowPointInSnapshot(snapshot: snapshot, point: screenshotPoint)
             let targetPoint = try windowPointToGlobalPoint(snapshot: snapshot, point: point)
@@ -928,6 +983,8 @@ public final class ComputerUseService {
             moveVisualCursor(to: cursorTarget)
 
             do {
+                let start = TimingLog.now()
+                defer { TimingLog.log("click.delivery", since: start) }
                 switch clickMethod {
                 case .auto:
                     let candidates = try clickCandidates(at: point, in: snapshot)
@@ -938,7 +995,6 @@ public final class ComputerUseService {
                             snapshot: snapshot,
                             button: button,
                             clickCount: clickCount,
-                            includeNearbyHitTesting: false,
                             allowActivationFallback: false,
                             clickPoint: point
                         ) {
@@ -979,7 +1035,18 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("click requires either element_index or x/y")
         }
 
-        let result = try actionResult(for: query, recoveryPolicy: clickActionSnapshotRecoveryPolicy(for: clickMethod))
+        if batchActionWindow != nil, let note = pendingClickDeliveryNote {
+            pendingClickDeliveryNote = nil
+            throw BatchObservationFailure(underlying: ComputerUseError.stateUnavailable(note))
+        }
+        if suppressBatchReadBack, elementIndex != nil {
+            // Chromium publishes renderer changes to AX asynchronously. Give the
+            // pending accessibility update a turn before validating the next index.
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let delivery = try actionResult(for: query, recoveryPolicy: clickActionSnapshotRecoveryPolicy(for: clickMethod))
+        let change = before.change(to: ClickObservation(pid: snapshot.app.pid, target: observedTarget))
+        let result = appendingResultNote("click_observation=" + change, to: delivery)
         guard let note = pendingClickDeliveryNote else { return result }
         pendingClickDeliveryNote = nil
         return appendingResultNote(note, to: result)
@@ -1099,10 +1166,13 @@ public final class ComputerUseService {
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.typeTextWithSkyLight(text, windowID: target.windowID, pid: target.pid)
-            return snapshotResult(
-                for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            if suppressBatchReadBack { return .text("ok") }
+            return try readAfterDelivery {
+                snapshotResult(
+                    for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
+                    style: .actionResult
+                )
+            }
         }
 
         // The focus now, not at the snapshot's read: a key since then (⌘S opening a save sheet,
@@ -1145,10 +1215,13 @@ public final class ComputerUseService {
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.pressKeyWithSkyLight(key, windowID: target.windowID, pid: target.pid)
-            return snapshotResult(
-                for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            if suppressBatchReadBack { return .text("ok") }
+            return try readAfterDelivery {
+                snapshotResult(
+                    for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
+                    style: .actionResult
+                )
+            }
         }
 
         try InputSimulation.pressKey(key, pid: snapshot.app.pid)
@@ -1323,6 +1396,9 @@ public final class ComputerUseService {
         try requireUsableComputerUseSession()
         let app = try AppDiscovery.resolveRunning(query)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
+        if batchActionWindow != nil {
+            try validateBatchActionWindow(for: liteSnapshot(context: context, elements: [:]))
+        }
         let criteria = TargetedAX.Criteria(text: text, exact: exact, role: role,
                                           limit: min(100, max(1, limit)), maxNodes: min(5000, max(1, maxNodes)))
         let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
@@ -1354,23 +1430,50 @@ public final class ComputerUseService {
         )
     }
 
-    /// The snapshot an element action runs against. A queried index resolves to
-    /// that control's own window context with no snapshot; any other index uses
-    /// the normal current snapshot.
+    /// Indexed actions resolve only the recorded handle in its observed window.
+    /// Coordinate actions still use the screenshot from the current observation.
     private func snapshotForAction(app query: String, elementIndex: String?) throws -> AppSnapshot {
-        if let elementIndex, let index = Int(elementIndex), index > TargetedElementRegistry<TargetedElement>.indexBase {
+        guard let elementIndex else { return try currentSnapshot(for: query) }
+        guard let index = Int(elementIndex) else {
+            throw ComputerUseError.invalidArguments("unknown element_index '\(elementIndex)'")
+        }
+        if index > TargetedElementRegistry<TargetedElement>.indexBase {
             try requireUsableComputerUseSession()
             let app = try AppDiscovery.resolveRunning(query)
             let target = try targetedElements.resolve(index, app: TargetedAppIdentity(app: app))
             do {
-                let (context, record) = try SnapshotBuilder.currentGeometry(of: target.record, in: target.context, criteria: target.criteria)
-                return liteSnapshot(context: context, elements: [index: record])
+                let (context, record) = try SnapshotBuilder.currentGeometry(
+                    of: target.record, app: app, windowID: target.windowID, criteria: target.criteria
+                )
+                let snapshot = liteSnapshot(context: context, elements: [index: record])
+                try validateBatchActionWindow(for: snapshot)
+                return snapshot
             } catch {
                 targetedElements.remove(index)
                 throw error
             }
         }
-        return try currentSnapshot(for: query)
+        if snapshotsByApp[query.lowercased()] == nil, !invalidatedSnapshotAliases.contains(query.lowercased()),
+           try AppDiscovery.resolveRunning(query).name != FixtureBridge.appName {
+            throw ComputerUseError.stateUnavailable("Call get_app_state before using an element_index (nothing was sent)")
+        }
+        let observed = try currentSnapshot(for: query)
+        guard observed.mode != .fixture else { return observed }
+        let source = try lookupElement(snapshot: observed, index: elementIndex)
+        guard TargetedAppIdentity(app: try AppDiscovery.resolveRunning(query)) == TargetedAppIdentity(app: observed.app) else {
+            throw SnapshotBuilder.staleElementReference(source)
+        }
+        guard let originalWindow = observed.windowElement, let originalID = observed.targetWindowID,
+              SkyLightSPI.shared.windowID(for: originalWindow) == originalID else {
+            throw SnapshotBuilder.staleElementReference(source)
+        }
+        let (context, record) = try SnapshotBuilder.currentGeometry(of: source, app: observed.app, windowID: originalID)
+        guard CFEqual(originalWindow, context.windowElement) else {
+            throw SnapshotBuilder.staleElementReference(source)
+        }
+        let snapshot = liteSnapshot(context: context, elements: [index: record])
+        try validateBatchActionWindow(for: snapshot)
+        return snapshot
     }
 
     private func registerTargetedElement(record source: ElementRecord, context: TargetedAX.WindowContext,
@@ -1379,8 +1482,9 @@ public final class ComputerUseService {
         _ = targetedElements.insert(app: TargetedAppIdentity(app: context.app)) { index in
             record = ElementRecord(index: index, identifier: source.identifier, element: source.element,
                                    localFrame: source.localFrame, role: source.role, title: source.title, value: source.value,
-                                   rawActions: source.rawActions, prettyActions: source.prettyActions, isSyntheticText: source.isSyntheticText)
-            return TargetedElement(record: record, context: context, criteria: criteria)
+                                   rawActions: source.rawActions, prettyActions: source.prettyActions, isSyntheticText: source.isSyntheticText,
+                                   semanticPath: source.semanticPath)
+            return TargetedElement(record: record, windowID: context.windowID, criteria: criteria)
         }
         return compactRecordDictionary(record)
     }
@@ -1408,7 +1512,12 @@ public final class ComputerUseService {
                     throw error
                 }
             }
+            try validateBatchActionWindow(for: snapshot)
             return snapshot
+        }
+
+        if batchActionWindow != nil {
+            throw ComputerUseError.stateUnavailable("Observe the app before using a batch action.")
         }
 
         if invalidatedSnapshotAliases.contains(query.lowercased()) {
@@ -1425,17 +1534,22 @@ public final class ComputerUseService {
         recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
         observation: SnapshotObservationOptions = .defaults
     ) throws -> AppSnapshot {
-        let app = try AppDiscovery.resolve(query)
+        let app = try batchActionWindow == nil ? AppDiscovery.resolve(query) : AppDiscovery.resolveRunning(query)
         let snapshot = try SnapshotBuilder.build(
             for: app,
             textLimit: textLimit,
             treeLimits: treeLimits,
             recoveryPolicy: recoveryPolicy,
-            observation: observation
+            observation: observation,
+            pinnedWindowID: batchActionWindow?.id
         )
-
-        rememberSnapshot(snapshot, for: query)
+        try cacheValidatedSnapshot(snapshot, for: query)
         return snapshot
+    }
+
+    func cacheValidatedSnapshot(_ snapshot: AppSnapshot, for query: String) throws {
+        try validateBatchActionWindow(for: snapshot)
+        rememberSnapshot(snapshot, for: query)
     }
 
     func rememberSnapshot(_ snapshot: AppSnapshot, for query: String) {
@@ -1470,13 +1584,6 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("unknown element_index '\(index)'")
         }
 
-        return try keptRecord(record, index: index, snapshot: snapshot)
-    }
-
-    private func keptRecord(_ record: ElementRecord, index: String, snapshot: AppSnapshot) throws -> ElementRecord {
-        guard let recorded = record.identity, let element = record.element else { return record }
-        let now = try ElementIdentity.read(element)
-        try ElementIdentity.validate(index: index, recorded: recorded, now: now)
         return record
     }
 
@@ -1599,17 +1706,16 @@ public final class ComputerUseService {
             return false
         }
 
-        try requireUsableComputerUseSession()
-        let result = AXUIElementSetAttributeValue(
-            target.list,
-            kAXSelectedChildrenAttribute as CFString,
-            [target.item] as CFArray
-        )
-
-        guard try clickAttributeWasSet(result, attribute: kAXSelectedChildrenAttribute) else {
-            return false
+        let delivery = try writeAttribute(named: kAXSelectedChildrenAttribute,
+                                          value: [target.item] as CFArray, on: target.list)
+        guard delivery == .delivered else { return false }
+        let confirmed = pollUntil(timeout: 0.4) {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(target.list, kAXSelectedChildrenAttribute as CFString, &value) == .success,
+                  let selected = value as? [AXUIElement] else { return false }
+            return selected.contains { CFEqual($0, target.item) }
         }
-        pauseBeforeReadBack(0.15)
+        if !confirmed { pendingClickDeliveryNote = clickRowSelectionDeliveredUnverifiedNote }
         return true
     }
 
@@ -1720,7 +1826,6 @@ public final class ComputerUseService {
         snapshot: AppSnapshot,
         button: MouseButtonKind,
         clickCount: Int,
-        includeNearbyHitTesting: Bool,
         allowActivationFallback: Bool,
         clickPoint: CGPoint? = nil
     ) throws -> Bool {
@@ -1758,38 +1863,6 @@ public final class ComputerUseService {
                 }
             }
 
-            if includeNearbyHitTesting {
-                for localPoint in clickActionPoints(for: record, snapshot: snapshot) {
-                    guard let hitRecord = try hitTestElement(at: localPoint, in: snapshot) ?? bestElement(containing: localPoint, in: snapshot) else {
-                        continue
-                    }
-
-                    if !isLikelySyntheticSideAction(hitRecord, in: record),
-                       try performPreferredClick(on: hitRecord, button: button, clickCount: clickCount)
-                    {
-                        debugClickDecision("handled by hit record \(clickDebugDescription(hitRecord))")
-                        pauseBeforeReadBack(0.15)
-                        return true
-                    }
-
-                    if shouldScanDescendantsOfHitRecord(
-                        originalFrame: targetFrame,
-                        hitFrame: hitRecord.localFrame
-                    ) {
-                        for candidate in descendantClickCandidates(
-                            for: hitRecord,
-                            snapshot: snapshot,
-                            sideActionScope: record
-                        ) where isAtTarget(candidate) {
-                            if try performPreferredClick(on: candidate, button: button, clickCount: clickCount) {
-                                debugClickDecision("handled by hit descendant \(clickDebugDescription(candidate))")
-                                pauseBeforeReadBack(0.15)
-                                return true
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         guard
@@ -1910,6 +1983,23 @@ public final class ComputerUseService {
     }
 
     /// `point` is a window point (the space of `ElementRecord.localFrame`), not a screenshot pixel.
+    /// A physical fallback must not redirect a stale index to a neighbour or overlay.
+    private func verifyIndexedHit(_ record: ElementRecord, at point: CGPoint, in snapshot: AppSnapshot) throws {
+        guard let root = snapshot.windowElement, let expected = record.element,
+              var hit = try hitTestElement(at: point, in: snapshot)?.element else {
+            throw SnapshotBuilder.staleElementReference(record)
+        }
+        for _ in 0..<64 {
+            if CFEqual(hit, expected) {
+                try SnapshotBuilder.validateActionReference(record, window: root)
+                return
+            }
+            guard !CFEqual(hit, root), let parent = copyParent(of: hit) else { break }
+            hit = parent
+        }
+        throw SnapshotBuilder.staleElementReference(record)
+    }
+
     private func hitTestElement(at point: CGPoint, in snapshot: AppSnapshot) throws -> ElementRecord? {
         let appElement = AXUIElementCreateApplication(snapshot.app.pid)
         let globalPoint = try windowPointToGlobalPoint(snapshot: snapshot, point: point)

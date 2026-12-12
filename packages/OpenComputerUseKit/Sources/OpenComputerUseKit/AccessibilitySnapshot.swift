@@ -15,8 +15,8 @@ final class ElementRecord {
     let rawActions: [String]
     let prettyActions: [String]
     let isSyntheticText: Bool
-    /// What the snapshot showed at this index, checked before any action on it; nil where no check applies.
-    let identity: ElementIdentity?
+    /// The observed handles and their window-to-element semantics.
+    let semanticPath: ElementSemanticPath<AXUIElement>?
 
     init(
         index: Int,
@@ -29,7 +29,7 @@ final class ElementRecord {
         rawActions: [String],
         prettyActions: [String],
         isSyntheticText: Bool = false,
-        identity: ElementIdentity? = nil
+        semanticPath: ElementSemanticPath<AXUIElement>? = nil
     ) {
         self.index = index
         self.identifier = identifier
@@ -41,7 +41,7 @@ final class ElementRecord {
         self.rawActions = rawActions
         self.prettyActions = prettyActions
         self.isSyntheticText = isSyntheticText
-        self.identity = identity
+        self.semanticPath = semanticPath
     }
 }
 
@@ -56,7 +56,7 @@ enum SnapshotRecoveryPolicy: Equatable {
 }
 
 public struct AccessibilityTreeLimits: Equatable, Sendable {
-    public static let defaultMaxNodeCount = 1200
+    public static let defaultMaxNodeCount = 240
     public static let defaultMaxDepth = 64
     public static let defaults = AccessibilityTreeLimits(
         maxNodeCount: defaultMaxNodeCount,
@@ -193,11 +193,17 @@ enum SnapshotBuilder {
         textLimit: SnapshotTextLimit = .defaults,
         treeLimits: AccessibilityTreeLimits = .defaults,
         recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
-        observation: SnapshotObservationOptions = .defaults
+        observation: SnapshotObservationOptions = .defaults,
+        pinnedWindowID: CGWindowID? = nil
     ) throws -> AppSnapshot {
         try observation.validate()
-        if app.name == FixtureBridge.appName, let fixtureState = try FixtureBridge.readState() {
-            return buildFixtureSnapshot(app: app, state: fixtureState, observation: observation)
+        if app.name == FixtureBridge.appName {
+            if let pinnedWindowID {
+                throw pinnedWindowUnavailable(pinnedWindowID)
+            }
+            if let fixtureState = try FixtureBridge.readState() {
+                return buildFixtureSnapshot(app: app, state: fixtureState, observation: observation)
+            }
         }
 
         try requireUsableComputerUseSession()
@@ -214,6 +220,7 @@ enum SnapshotBuilder {
         var focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
         var focusedWindow = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
         if focusedWindow == nil,
+           pinnedWindowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: nil) {
             focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
@@ -222,6 +229,9 @@ enum SnapshotBuilder {
 
         var rootWindow: AXUIElement
         guard let resolvedFocusedWindow = focusedWindow else {
+            if let pinnedWindowID {
+                throw pinnedWindowUnavailable(pinnedWindowID)
+            }
             throw ComputerUseError.stateUnavailable(computerUseNoWindowFoundMessage)
         }
         rootWindow = resolvedFocusedWindow
@@ -229,12 +239,19 @@ enum SnapshotBuilder {
         var windowTitle = stringValue(of: rootWindow, attribute: kAXTitleAttribute)
         // Bind the AX window to its CGWindowID directly when the SPI allows it, so
         // the tree, the capture and every element frame refer to the same window;
-        // the title/area heuristics remain the fallback.
-        var windowCapture = TimingLog.measure("snapshot.window_capture") {
-            WindowCapture.resolve(for: app.pid, exactWindowID: SkyLightSPI.shared.windowID(for: rootWindow), capture: observation.includeScreenshot)
+        // the title/area heuristics remain available for unpinned observation.
+        var windowCapture = try TimingLog.measure("snapshot.window_capture") { () -> WindowCapture? in
+            let rootID = SkyLightSPI.shared.windowID(for: rootWindow)
+            if let pinnedWindowID {
+                return try resolvePinnedCapture(pinnedWindowID, rootID: rootID) {
+                    WindowCapture.resolve(for: app.pid, exactWindowID: $0, capture: observation.includeScreenshot)
+                }
+            }
+            return WindowCapture.resolve(for: app.pid, exactWindowID: rootID, capture: observation.includeScreenshot)
                 ?? WindowCapture.resolve(for: app.pid, titleHint: windowTitle, capture: observation.includeScreenshot)
         }
         if windowCapture == nil,
+           pinnedWindowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: rootWindow) {
             focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
@@ -246,8 +263,11 @@ enum SnapshotBuilder {
             }
         }
 
-        guard let windowCapture else {
+        guard var windowCapture else {
             throw ComputerUseError.stateUnavailable(computerUseNoWindowFoundMessage)
+        }
+        if observation.includeScreenshot, SkyLightSPI.shared.windowID(for: rootWindow) == windowCapture.windowID {
+            windowCapture = try windowCapture.settled(for: app.pid)
         }
 
         return buildAccessibilitySnapshot(
@@ -263,6 +283,22 @@ enum SnapshotBuilder {
             lazyWebAccessibility: lazyWebAccessibility,
             observation: observation
         )
+    }
+
+    static func resolvePinnedCapture(
+        _ windowID: CGWindowID,
+        rootID: CGWindowID?,
+        exactCapture: (CGWindowID) -> WindowCapture?
+    ) throws -> WindowCapture {
+        guard rootID == windowID,
+              let capture = exactCapture(windowID), capture.windowID == windowID else {
+            throw pinnedWindowUnavailable(windowID)
+        }
+        return capture
+    }
+
+    private static func pinnedWindowUnavailable(_ windowID: CGWindowID) -> ComputerUseError {
+        .stateUnavailable("window_id \(windowID) could not be bound to an exact AX window and current window metadata.")
     }
 
     private static func buildAccessibilitySnapshot(
@@ -547,7 +583,7 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     return manual == .success
 }
 
-private struct WindowCapture {
+struct WindowCapture {
     let windowID: CGWindowID
     let layer: Int
     let bounds: CGRect
@@ -676,7 +712,7 @@ private struct WindowCapture {
 
     func screenshotResult() -> ScreenshotEncodingResult {
         guard let image else { return ScreenshotEncodingResult(data: nil, note: nil) }
-        return encodeScreenshot(for: image, config: imageConfig)
+        return TimingLog.measure("snapshot.encode") { encodeScreenshot(for: image, config: imageConfig) }
     }
 
 }
@@ -952,16 +988,17 @@ private struct TreeRenderer {
         return truncated || queues.indices.contains { offsets[$0] < queues[$0].count }
     }
 
-    private mutating func renderSelected(_ root: AXUIElement, depth: Int = 0, ancestors: [AXUIElement] = []) {
+    private mutating func renderSelected(
+        _ root: AXUIElement, depth: Int = 0, ancestors: [ElementSemanticPath<AXUIElement>.Step] = []
+    ) {
         guard selected.contains(.init(element: root)), rendered.insert(.init(element: root)).inserted else { return }
         guard shouldContinueRendering(nextIndex: nextIndex, depth: depth, limits: context.treeLimits) else {
             return
         }
 
-        guard !ancestors.contains(where: { CFEqual($0, root) }) else {
+        guard !ancestors.contains(where: { CFEqual($0.node, root) }) else {
             return
         }
-        let nextAncestors = ancestors + [root]
 
         let index = nextIndex
 
@@ -999,6 +1036,9 @@ private struct TreeRenderer {
             localFrame: localFrame,
             hasActionableLinkDescendant: hasActionableLinkDescendant
         )
+        let semanticStep = observedSemanticStep(root, identity: observedElementIdentity(root),
+                                               includeUnnamedControlContent: rendersCompactGenericActionTarget)
+        let nextAncestors = ancestors + [semanticStep]
         let genericTextSummary: String?
         if hasActionableLinkDescendant {
             genericTextSummary = nil
@@ -1122,13 +1162,7 @@ private struct TreeRenderer {
             role: role,
             rawActions: actions,
             prettyActions: prettyActions,
-            identity: ElementIdentity(
-                role: stringValue(of: root, attribute: kAXRoleAttribute), subrole: subrole,
-                title: stringValue(of: root, attribute: kAXTitleAttribute),
-                description: stringValue(of: root, attribute: kAXDescriptionAttribute),
-                identifier: stringValue(of: root, attribute: kAXIdentifierAttribute),
-                value: ElementIdentity.valueIsName.contains(role) ? stringValue(of: root, attribute: kAXValueAttribute) : nil
-            )
+            semanticPath: ElementSemanticPath(steps: nextAncestors)
         )
         records[index] = record
 
@@ -1148,7 +1182,9 @@ private struct TreeRenderer {
         }
 
         if rendersSummaryAsChildren, let genericTextSummary {
-            renderSyntheticText(genericTextSummary, representedBy: root, depth: depth + 1)
+            let summaryStep = observedSemanticStep(root, identity: semanticStep.identity, includeUnnamedControlContent: true)
+            let summaryPath = ElementSemanticPath(steps: ancestors + [summaryStep])
+            renderSyntheticText(genericTextSummary, representedBy: root, depth: depth + 1, semanticPath: summaryPath)
             for image in summaryImageChildren {
                 renderSelected(image, depth: depth + 1, ancestors: nextAncestors)
             }
@@ -1164,7 +1200,9 @@ private struct TreeRenderer {
         }
     }
 
-    private mutating func renderSyntheticText(_ text: String, representedBy element: AXUIElement, depth: Int) {
+    private mutating func renderSyntheticText(
+        _ text: String, representedBy element: AXUIElement, depth: Int, semanticPath: ElementSemanticPath<AXUIElement>
+    ) {
         guard shouldContinueRendering(nextIndex: nextIndex, depth: depth, limits: context.treeLimits) else {
             return
         }
@@ -1180,7 +1218,8 @@ private struct TreeRenderer {
             localFrame: resolveLocalFrame(of: element, windowBounds: context.windowBounds),
             rawActions: [],
             prettyActions: [],
-            isSyntheticText: true
+            isSyntheticText: true,
+            semanticPath: semanticPath
         )
     }
 
@@ -1188,14 +1227,12 @@ private struct TreeRenderer {
         String(CFHash(element))
     }
 
-    private func webAreaDepth(role: String, ancestors: [AXUIElement]) -> Int? {
+    private func webAreaDepth(role: String, ancestors: [ElementSemanticPath<AXUIElement>.Step]) -> Int? {
         if role == axWebAreaRole {
             return 0
         }
 
-        guard let webAreaIndex = ancestors.firstIndex(where: { ancestor in
-            stringValue(of: ancestor, attribute: kAXRoleAttribute) == axWebAreaRole
-        }) else {
+        guard let webAreaIndex = ancestors.firstIndex(where: { $0.identity.role == axWebAreaRole }) else {
             return nil
         }
 
@@ -1363,6 +1400,66 @@ private func copyElement(_ element: AXUIElement, attribute: String) -> AXUIEleme
 
 private func copyArray(_ element: AXUIElement, attribute: String) -> [AXUIElement]? {
     attributeValue(of: element, attribute: attribute) as? [AXUIElement]
+}
+
+private func observedElementIdentity(_ element: AXUIElement) -> ElementIdentity {
+    let role = stringValue(of: element, attribute: kAXRoleAttribute)
+    return ElementIdentity(
+        role: role, subrole: stringValue(of: element, attribute: kAXSubroleAttribute),
+        title: stringValue(of: element, attribute: kAXTitleAttribute),
+        description: stringValue(of: element, attribute: kAXDescriptionAttribute),
+        identifier: stringValue(of: element, attribute: kAXIdentifierAttribute),
+        value: role.map(ElementIdentity.valueIsName.contains) == true ? stringValue(of: element, attribute: kAXValueAttribute) : nil
+    )
+}
+
+private func observedSemanticStep(
+    _ element: AXUIElement, identity: ElementIdentity, includeUnnamedControlContent: Bool = false
+) -> ElementSemanticPath<AXUIElement>.Step {
+    let needsContent = identity.isSemanticRow ||
+        (identity.identifier == nil && identity.name == nil && includeUnnamedControlContent)
+    let content = needsContent ? semanticContent(of: element, readIdentity: observedElementIdentity) : nil
+    // Keep an explicit empty marker for an anonymous row with no readable labels.
+    // It can be observed, but its live AX object may be reused for other data.
+    return .init(node: element, identity: identity,
+                 content: needsContent ? content ?? [] : nil)
+}
+
+private func semanticContent(
+    of root: AXUIElement, readIdentity: (AXUIElement) -> ElementIdentity?
+) -> [ElementIdentity]? {
+    var nodesRemaining = 24
+    var labels: [ElementIdentity] = []
+    func visit(_ element: AXUIElement) -> Bool {
+        guard let children = semanticChildren(of: element, limit: nodesRemaining) else { return false }
+        for child in children {
+            nodesRemaining -= 1
+            guard nodesRemaining >= 0, let identity = readIdentity(child), identity.role != nil else { return false }
+            // A list marker describes the current position, and changes on reorder.
+            if identity.role == "AXListMarker" { continue }
+            if identity.name != nil || identity.identifier != nil || identity.value != nil {
+                labels.append(identity)
+            }
+            // The total node budget bounds recursion as well. Never accept a
+            // partial row signature when a deep branch exceeds the budget.
+            if !visit(child) { return false }
+        }
+        return true
+    }
+    guard visit(root), !labels.isEmpty else { return nil }
+    return labels
+}
+
+private func semanticChildren(of element: AXUIElement, limit: Int) -> [AXUIElement]? {
+    var count: CFIndex = 0
+    let error = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute as CFString, &count)
+    if error == .attributeUnsupported || error == .noValue { return [] }
+    guard error == .success, count >= 0, count <= limit else { return nil }
+    if count == 0 { return [] }
+    var values: CFArray?
+    guard AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, count, &values) == .success,
+          let children = values as? [AXUIElement], children.count == count else { return nil }
+    return children
 }
 
 private func copyActions(_ element: AXUIElement) -> [String]? {
@@ -2443,6 +2540,7 @@ extension SnapshotBuilder {
 
         let appElement = AXUIElementCreateApplication(app.pid)
         AXUIElementSetMessagingTimeout(appElement, 0.1)
+        defer { AXUIElementSetMessagingTimeout(appElement, 0) }
         _ = enableBestEffortAccessibilityModes(appElement)
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.1)
@@ -2462,6 +2560,7 @@ extension SnapshotBuilder {
         }
 
         AXUIElementSetMessagingTimeout(rootWindow, 0.1)
+        defer { AXUIElementSetMessagingTimeout(rootWindow, 0) }
         guard let axWindowID = SkyLightSPI.shared.windowID(for: rootWindow),
               let meta = WindowCapture.resolve(for: app.pid, exactWindowID: axWindowID, capture: false) else {
             throw ComputerUseError.stateUnavailable("query could not bind this AX window to its current window geometry")
@@ -2479,48 +2578,91 @@ extension SnapshotBuilder {
         )
     }
 
-    /// Current window bounds and element frame for a queried control, so an action
-    /// lands correctly even if the window moved after the query.
-    static func currentGeometry(of record: ElementRecord, in context: TargetedAX.WindowContext,
-                                criteria: TargetedAX.Criteria) throws -> (TargetedAX.WindowContext, ElementRecord) {
-        guard !context.app.runningApplication.isTerminated, let element = record.element else {
-            throw ComputerUseError.stateUnavailable("Query target is no longer available; run query again")
+    /// Recheck the recorded handle in its exact window, and use current geometry.
+    /// Both query indices and tree indices enter this path before dispatch.
+    static func currentGeometry(
+        of record: ElementRecord, app: RunningAppDescriptor, windowID: CGWindowID?,
+        criteria: TargetedAX.Criteria? = nil
+    ) throws -> (TargetedAX.WindowContext, ElementRecord) {
+        guard !app.runningApplication.isTerminated, let windowID, let element = record.element else {
+            throw staleElementReference(record)
         }
-        let freshContext = try resolveTargetWindow(for: context.app, windowID: context.windowID)
-        AXUIElementSetMessagingTimeout(element, 0.1)
-        // Read budgets must not leak into the subsequent action: closing a sheet
-        // can take longer than 50–100 ms even though AXPress succeeds.
-        defer { AXUIElementSetMessagingTimeout(element, 0) }
-        guard belongsToWindow(element, window: freshContext.windowElement),
-              let bounds = freshContext.windowBounds else {
-            throw ComputerUseError.stateUnavailable("Query target no longer belongs to its window; run query again")
+        let context: TargetedAX.WindowContext
+        do { context = try resolveTargetWindow(for: app, windowID: windowID) }
+        catch let error as ComputerUseError {
+            if case .stateUnavailable = error { throw staleElementReference(record) }
+            throw error
         }
-        let scan = batchScan(element)
-        guard scan.role == record.role,
-              displayIdentifier(scan.identifier) == record.identifier,
-              targetedRecordMatches(criteria, role: scan.role, title: scan.title, description: scan.description, value: scan.value),
-              let frame = scan.globalFrame, !frame.isEmpty, frame.intersects(bounds) else {
-            throw ComputerUseError.stateUnavailable("Query target changed or its current position is unavailable; run query again")
+        guard let bounds = context.windowBounds else { throw staleElementReference(record) }
+        if record.semanticPath?.steps.first?.identity.role == kAXMenuBarRole as String {
+            // The menu bar is a sibling of the window. Require both the same
+            // current window and the app's own live menu, never a title lookup.
+            let current = try resolveTargetWindow(for: app)
+            guard current.windowID == windowID, CFEqual(current.windowElement, context.windowElement),
+                  let menu = copyElement(current.appElement, attribute: kAXMenuBarAttribute) else {
+                throw staleElementReference(record)
+            }
+            try validateActionReference(record, window: menu)
+        } else {
+            try validateActionReference(record, window: context.windowElement)
         }
-        let fresh = makeRecord(element, scan: scan, windowBounds: bounds, index: record.index)
-        return (freshContext, fresh)
+
+        let frame: CGRect?
+        if let criteria {
+            let scan = batchScan(element)
+            guard targetedRecordMatches(criteria, role: scan.role, title: scan.title, description: scan.description, value: scan.value),
+                  let currentFrame = scan.globalFrame, !currentFrame.isEmpty, currentFrame.intersects(bounds) else {
+                throw staleElementReference(record)
+            }
+            frame = windowRelativeFrame(elementFrame: currentFrame, windowBounds: bounds)
+        } else {
+            frame = resolveLocalFrame(of: element, windowBounds: bounds)
+        }
+        let rawActions = copyActions(element) ?? []
+        let fresh = ElementRecord(index: record.index, identifier: record.identifier, element: element, localFrame: frame,
+                                  role: record.role, title: record.title, value: record.value,
+                                  rawActions: rawActions, prettyActions: record.role.map { meaningfulActions(rawActions, role: $0) } ?? rawActions,
+                                  isSyntheticText: record.isSyntheticText, semanticPath: record.semanticPath)
+        return (context, fresh)
     }
 
-    private static func belongsToWindow(_ element: AXUIElement, window: AXUIElement) -> Bool {
-        if CFEqual(element, window) { return true }
-        // AppKit sheet controls can report the enclosing document as AXWindow.
-        // A different AXWindow is not decisive: verify the bounded parent chain.
-        if let owner = copyElement(element, attribute: kAXWindowAttribute), CFEqual(owner, window) { return true }
-        var current = element
-        let deadline = ProcessInfo.processInfo.systemUptime + 1
-        for _ in 0..<64 {
-            guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
-            AXUIElementSetMessagingTimeout(current, 0.05)
-            guard let parent = copyElement(current, attribute: kAXParentAttribute), !CFEqual(parent, current) else { return false }
-            if CFEqual(parent, window) { return true }
-            current = parent
+    static func staleElementReference(_ record: ElementRecord) -> ComputerUseError {
+        let observe = record.index > TargetedElementRegistry<Int>.indexBase ? "run query" : "call get_app_state"
+        return .stateUnavailable("element \(record.index) no longer has a verifiable identity in its observed window; \(observe) again (nothing was sent)")
+    }
+
+    static func validateActionReference(_ record: ElementRecord, window: AXUIElement) throws {
+        guard let path = record.semanticPath, let leaf = path.steps.last,
+              let element = record.element, CFEqual(leaf.node, element), path.steps.count <= 64 else {
+            throw staleElementReference(record)
         }
-        return false
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        // The system-wide element is how the AX API restores process-wide defaults.
+        let processTimeout = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(processTimeout, 0.05)
+        defer { AXUIElementSetMessagingTimeout(processTimeout, 0) }
+        let readIdentity = { (node: AXUIElement) -> ElementIdentity? in
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            return ElementIdentity.read(node)
+        }
+        let valid = path.matches(window: window, sameNode: { CFEqual($0, $1) }, read: { node, needsContent in
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  let identity = readIdentity(node) else { return nil }
+            let content = needsContent ? semanticContent(of: node, readIdentity: readIdentity) : nil
+            return (identity, content)
+        }, parent: { child in
+            // Chromium exposes a scroll wrapper in AXParent that can be
+            // absent from AXChildren. Require the exact live forward edge.
+            if let i = path.steps.firstIndex(where: { CFEqual($0.node, child) }),
+               i > 0, path.steps[i].identity.role == "AXWebArea" {
+                let observedParent = path.steps[i - 1].node
+                if semanticChildren(of: observedParent, limit: 64)?.contains(where: { CFEqual($0, child) }) == true {
+                    return observedParent
+                }
+            }
+            return copyElement(child, attribute: kAXParentAttribute)
+        })
+        guard valid, ProcessInfo.processInfo.systemUptime < deadline else { throw staleElementReference(record) }
     }
 
     private static func windowElement(for windowID: CGWindowID, appElement: AXUIElement) -> AXUIElement? {
@@ -2549,12 +2691,28 @@ extension SnapshotBuilder {
         let expired = { ProcessInfo.processInfo.systemUptime >= deadline }
         var scans: [AXSearchNode: NodeScan] = [:]
         var records: [AXSearchNode: ElementRecord] = [:]
+        var parents: [AXSearchNode: AXSearchNode] = [:]
+        var semanticSteps: [AXSearchNode: ElementSemanticPath<AXUIElement>.Step] = [:]
         var textTruncated = false
         var clip: CGRect?
         let root = AXSearchNode(element: context.windowElement)
+        func observedPath(to target: AXSearchNode) -> ElementSemanticPath<AXUIElement>? {
+            var node = target
+            var reversed: [ElementSemanticPath<AXUIElement>.Step] = []
+            while !expired(), reversed.count < 64, let scan = scans[node] {
+                let step = semanticSteps[node] ?? observedSemanticStep(node.element, identity: scan.identity)
+                semanticSteps[node] = step
+                reversed.append(step)
+                if node == root { return ElementSemanticPath(steps: Array(reversed.reversed())) }
+                guard let parent = parents[node] else { return nil }
+                node = parent
+            }
+            return nil
+        }
         let result = try boundedTargetedWalk(root: root, maxNodes: criteria.maxNodes, limit: criteria.limit,
                                             expired: expired, inspect: { node in
             AXUIElementSetMessagingTimeout(node.element, 0.05)
+            defer { AXUIElementSetMessagingTimeout(node.element, 0) }
             let scan = batchScan(node.element)
             guard scan.role != nil else { throw ComputerUseError.stateUnavailable("AX node could not be read") }
             scans[node] = scan
@@ -2562,10 +2720,14 @@ extension SnapshotBuilder {
             let visible = scan.globalFrame.map { frame in frame.isEmpty || clip.map { frame.intersects($0) } ?? true } ?? true
             if visible, criteria.text != nil, [scan.title, scan.description, scan.value].contains(where: { ($0?.count ?? 0) > 1000 }) { textTruncated = true }
             let matches = visible && targetedRecordMatches(criteria, role: scan.role, title: scan.title, description: scan.description, value: scan.value)
-            if matches { records[node] = makeRecord(node.element, scan: scan, windowBounds: context.windowBounds) }
+            if matches {
+                records[node] = makeRecord(node.element, scan: scan, windowBounds: context.windowBounds, semanticPath: observedPath(to: node))
+            }
             return (matches, visible)
         }, children: { node, remaining in
             guard !expired() else { return ([], true) }
+            AXUIElementSetMessagingTimeout(node.element, 0.05)
+            defer { AXUIElementSetMessagingTimeout(node.element, 0) }
             let role = scans[node]?.role
             let attributes = role.map { largeContainerRoles.contains($0) } == true
                 ? [axVisibleChildrenAttribute, kAXChildrenAttribute as String]
@@ -2581,7 +2743,9 @@ extension SnapshotBuilder {
                       let elements = values as? [AXUIElement] else {
                     throw ComputerUseError.stateUnavailable("AX children could not be read")
                 }
-                return (elements.map { AXSearchNode(element: $0) }, count > remaining)
+                let nodes = elements.map { AXSearchNode(element: $0) }
+                for child in nodes where child != root && parents[child] == nil { parents[child] = node }
+                return (nodes, count > remaining)
             }
             return ([], false)
         })
@@ -2607,6 +2771,7 @@ extension SnapshotBuilder {
         let value: String?
         let identifier: String?
         let globalFrame: CGRect?
+        let identity: ElementIdentity
     }
 
     /// Read the scan attributes in a single `AXUIElementCopyMultipleAttributeValues`
@@ -2629,14 +2794,16 @@ extension SnapshotBuilder {
                 return v ?? (NSNull() as AnyObject)
             }
         }
-        func str(_ i: Int) -> String? { (raw[i] as? String).map { String($0.prefix(1001)) } }
+        func str(_ i: Int) -> String? { raw[i] as? String }
         // Password classification precedes any value request, including batch fallback.
         let value = isSecureTextField(subrole: str(6)) ? nil
-            : stringValue(of: element, attribute: kAXValueAttribute).map { String($0.prefix(1001)) }
+            : stringValue(of: element, attribute: kAXValueAttribute)
+        func queryText(_ value: String?) -> String? { value.map { String($0.prefix(1001)) } }
         return NodeScan(
-            role: str(0), title: str(1), description: str(2),
-            value: value, identifier: str(3),
-            globalFrame: axFrame(position: raw[4], size: raw[5])
+            role: queryText(str(0)), title: queryText(str(1)), description: queryText(str(2)),
+            value: queryText(value), identifier: queryText(str(3)),
+            globalFrame: axFrame(position: raw[4], size: raw[5]),
+            identity: ElementIdentity(role: str(0), subrole: str(6), title: str(1), description: str(2), identifier: str(3), value: value)
         )
     }
 
@@ -2657,7 +2824,9 @@ extension SnapshotBuilder {
         return validatedAXFrame(position: point, size: extent)
     }
 
-    private static func makeRecord(_ element: AXUIElement, scan: NodeScan, windowBounds: CGRect?, index: Int = 0) -> ElementRecord {
+    private static func makeRecord(
+        _ element: AXUIElement, scan: NodeScan, windowBounds: CGRect?, semanticPath: ElementSemanticPath<AXUIElement>?
+    ) -> ElementRecord {
         let rawActions = copyActions(element) ?? []
         // Reuse the frame from the batched scan; window-relative when we have bounds.
         let localFrame: CGRect?
@@ -2667,7 +2836,7 @@ extension SnapshotBuilder {
             localFrame = resolveLocalFrame(of: element, windowBounds: windowBounds)
         }
         return ElementRecord(
-            index: index, // reassigned by the caller when registered
+            index: 0, // reassigned by the caller when registered
             identifier: displayIdentifier(scan.identifier),
             element: element,
             localFrame: localFrame,
@@ -2675,7 +2844,8 @@ extension SnapshotBuilder {
             title: (scan.title ?? scan.description).map { String($0.prefix(1000)) },
             value: scan.value.map { String($0.prefix(1000)) },
             rawActions: rawActions,
-            prettyActions: scan.role.map { meaningfulActions(rawActions, role: $0) } ?? rawActions
+            prettyActions: scan.role.map { meaningfulActions(rawActions, role: $0) } ?? rawActions,
+            semanticPath: semanticPath
         )
     }
 

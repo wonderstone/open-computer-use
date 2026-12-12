@@ -41,7 +41,7 @@ async function observe(args) {
   native.stderr = "";
   const result = await call("get_app_state", args);
   await new Promise(r => setTimeout(r, 50));
-  if (args.include_screenshot === false) {
+  if (args.include_screenshot !== true) {
     assert.equal(images(result).length, 0);
     assert.doesNotMatch(native.stderr, /timing snapshot\.capture_(?:hw|sck) /);
     assert.match(native.stderr, /timing snapshot\.tree_walk /);
@@ -65,11 +65,12 @@ try {
   await waitFor(() => existsSync(stateFile));
   native = new JsonLinePeer({ command: nativePath, args: ["mcp"], env });
   await native.initialize();
-  const full = await observe({});
+  await observe({});
+  const full = await observe({ include_screenshot: true });
   const oldIndex = indexOf(text(full));
   const queried = JSON.parse(text(await call("query", { role: "AXTextField" })));
   assert.equal(queried.matches.length, 1);
-  await observe({ include_ax: false });
+  await observe({ include_ax: false, include_screenshot: true });
   await call("set_value", { element_index: oldIndex, value: "bad" }, /unknown element_index/);
   await call("set_value", { element_index: queried.matches[0].index, value: "bad" }, /expired|no longer available/);
   const ax = await observe({ include_screenshot: false });

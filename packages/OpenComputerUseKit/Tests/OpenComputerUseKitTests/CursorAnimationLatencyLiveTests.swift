@@ -47,10 +47,13 @@ final class CursorAnimationLatencyLiveTests: XCTestCase {
             let frame = try XCTUnwrap(NSScreen.main?.visibleFrame)
             let points = [CGPoint(x: frame.midX - 300, y: frame.midY - 150), CGPoint(x: frame.midX + 300, y: frame.midY + 150)]
             nonisolated(unsafe) var blocked: [Double] = []
-            nonisolated(unsafe) var animation: [Double] = []
-            nonisolated(unsafe) var landing: [Double] = []
-            nonisolated(unsafe) var played: [Int] = []
-            nonisolated(unsafe) var moveStart = 0.0
+            @MainActor final class Samples {
+                var animation: [Double] = []
+                var landing: [Double] = []
+                var played: [Int] = []
+                var moveStart = 0.0
+            }
+            let samples = Samples()
             let drained = expectation(description: "cursor caught up")
 
             let start = TimingLog.now()
@@ -59,14 +62,14 @@ final class CursorAnimationLatencyLiveTests: XCTestCase {
                     let point = points[click % 2]
                     let callStart = TimingLog.now()
                     VisualCursorSupport.performOnMain {
-                        moveStart = TimingLog.now()
+                        samples.moveStart = TimingLog.now()
                         SoftwareCursorOverlay.moveCursor(to: point, in: nil)
                     }
                     VisualCursorSupport.performOnMain {
-                        landing.append(Self.tipError(from: point) ?? .nan)
+                        samples.landing.append(Self.tipError(from: point) ?? .nan)
                         SoftwareCursorOverlay.pulseClick(at: point, clickCount: 1, mouseButton: .left, in: nil)
-                        animation.append((TimingLog.now() - moveStart) * 1000)
-                        played.append(click)
+                        samples.animation.append((TimingLog.now() - samples.moveStart) * 1000)
+                        samples.played.append(click)
                     }
                     blocked.append((TimingLog.now() - callStart) * 1000)
                 }
@@ -88,13 +91,13 @@ final class CursorAnimationLatencyLiveTests: XCTestCase {
             let floor = ProcessInfo.processInfo.environment["OPEN_COMPUTER_USE_CURSOR_BURST_FLOOR"] ?? "default"
             print("BENCH cursor burst of \(clicks) clicks (burst floor \(floor))")
             print("BENCH caller blocked per click (ms): " + list(blocked) + String(format: " | mean %.2f max %.2f", blocked.reduce(0, +) / Double(clicks), blocked.max() ?? .nan))
-            print("BENCH animation per click (ms): " + list(animation) + String(format: " | after 2.2 s idle %.0f", afterIdleMs))
+            print("BENCH animation per click (ms): " + list(samples.animation) + String(format: " | after 2.2 s idle %.0f", afterIdleMs))
             print(String(format: "BENCH cursor caught up after %.0f ms", caughtUpMs))
-            print("BENCH landing error at pulse start (pt): " + list(landing) + String(format: " | max %.1f", landing.max() ?? .nan))
+            print("BENCH landing error at pulse start (pt): " + list(samples.landing) + String(format: " | max %.1f", samples.landing.max() ?? .nan))
 
-            XCTAssertEqual(played, Array(0..<clicks), "every click plays, in order")
+            XCTAssertEqual(samples.played, Array(0..<clicks), "every click plays, in order")
             XCTAssertLessThan(blocked.max() ?? .infinity, 20, "the caller must not wait for the animation")
-            XCTAssertLessThan(landing.max() ?? .infinity, 2, "a sped-up glide still lands on the target")
+            XCTAssertLessThan(samples.landing.max() ?? .infinity, 2, "a sped-up glide still lands on the target")
         }
     }
 

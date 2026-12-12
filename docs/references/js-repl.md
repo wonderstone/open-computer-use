@@ -55,7 +55,7 @@ performSecondaryAction(elementIndex, action)
 ```
 
 On macOS, Windows and Linux, observation methods also accept optional `includeAX` and
-`includeScreenshot` booleans, both defaulting to true. Use
+`includeScreenshot` booleans. On macOS, AX is on by default and only screenshot methods request an image by default. Windows and Linux retain both channels by default. Use
 `app.getAXState({includeScreenshot:false})` to skip native capture, or
 `app.getScreenshot({includeAX:false})` to skip the AX/focus walk. The latter
 invalidates previous element indexes; read AX again before element actions.
