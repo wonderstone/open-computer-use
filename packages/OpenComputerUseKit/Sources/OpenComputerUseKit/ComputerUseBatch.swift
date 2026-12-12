@@ -45,17 +45,11 @@ enum ComputerUseBatch {
         for (index, step) in steps.enumerated() {
             let final = index == steps.count - 1
             do {
-                let window: BatchWindow?
-                if isObservation(step.tool) {
-                    window = nil
-                } else {
-                    let current = try currentWindow(app)
-                    guard pinnedWindow == nil || pinnedWindow == current else {
-                        throw ComputerUseError.stateUnavailable("The app's current window changed during the batch. Observe it before issuing further actions.")
-                    }
-                    pinnedWindow = current
-                    window = current
+                let window = try currentWindow(app)
+                guard pinnedWindow == nil || pinnedWindow == window else {
+                    throw ComputerUseError.stateUnavailable("The app's current window changed during the batch. Observe it before issuing further actions.")
                 }
+                pinnedWindow = window
                 let result = try call(step, window, !final)
                 if result.isError {
                     return try response(completed: completed, failedStep: index + 1,
@@ -182,7 +176,9 @@ enum ComputerUseBatch {
         case "query":
             let text = try validatedQueryString(arguments["text"], key: "text")
             let role = try validatedQueryString(arguments["role"], key: "role")
-            _ = try validatedQueryWindowID(arguments["window_id"])
+            guard arguments["window_id"] == nil else {
+                throw ComputerUseError.invalidArguments("A batch query must use the current window. Omit window_id.")
+            }
             guard [text, role].compactMap({ $0 }).contains(where: {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }) else { throw ComputerUseError.invalidArguments("query requires text or role") }

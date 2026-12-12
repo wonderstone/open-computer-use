@@ -20,6 +20,7 @@ final class ComputerUseBatchTests: XCTestCase {
             step("scroll", ["element_index": "2", "direction": "down", "pages": 1e30]),
             step("get_app_state", ["include_ax": false]),
             step("query", [:]),
+            step("query", ["role": "button", "window_id": 8]),
         ]
         for invalid in invalidSteps {
             let result = try ComputerUseBatch.run(
@@ -95,6 +96,22 @@ final class ComputerUseBatchTests: XCTestCase {
         XCTAssertEqual(summary["window_id"] as? Int, 8)
     }
 
+    func testFinalObservationCannotSwitchToAnotherWindow() throws {
+        for last in [step("get_app_state", [:]), step("query", ["text": "ok"])] {
+            var calls = 0
+            let result = try ComputerUseBatch.run(
+                arguments: arguments([step("press_key", ["key": "Return"]), last]),
+                toolDefinitions: ToolDefinitions.all,
+                currentWindow: { _ in self.window(calls == 0 ? 7 : 8) },
+                call: { _, _, _ in calls += 1; return .text("ok") }
+            )
+            XCTAssertTrue(result.isError)
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual(try summary(result)["failed_step"] as? Int, 2)
+            XCTAssertEqual(try summary(result)["window_id"] as? Int, 8)
+        }
+    }
+
     func testFinalObservationKeepsNormalContent() throws {
         let result = try ComputerUseBatch.run(
             arguments: arguments([step("press_key", ["key": "Return"]), step("get_app_state", ["include_screenshot": true])]),
@@ -102,7 +119,7 @@ final class ComputerUseBatchTests: XCTestCase {
             currentWindow: { _ in self.window(7) },
             call: { call, window, suppressReadBack in
                 if call.tool == "get_app_state" {
-                    XCTAssertNil(window)
+                    XCTAssertEqual(window?.id, 7)
                     XCTAssertFalse(suppressReadBack)
                     return ToolCallResult(content: [.text("Final state"), .pngImage(Data([1, 2, 3]))])
                 }
