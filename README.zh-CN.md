@@ -136,7 +136,7 @@ open-computer-use call list_apps
 ocu call list_apps
 open-computer-use call get_app_state --args '{"app":"TextEdit"}'
 
-# macOS 上所有带 app 的工具均可在 JSON 参数中传整数 pid。批量操作只在顶层传入。进程须与应用及 query 或 OCR 指定的 window_id 一致。未指定 pid 时先按窗口归属选择；没有指定窗口且匹配等级相同时优先前台实例，其次选择有在屏窗口的实例。切换进程后请重新获取状态。
+# macOS 上所有带 app 的工具均可在 JSON 参数中传整数 pid。批量操作只在顶层传入。进程须与应用及 query 或 OCR 指定的 window_id 一致。未指定 pid 时先按窗口归属选择；没有指定窗口且匹配等级相同时优先前台实例，其次选择有在屏窗口的实例。后续动作请传入 query 或 OCR 返回的 pid。切换进程后请重新获取状态。共享测试程序的广播接口不支持 PID 绑定。
 # ocu snapshot --pid 1234 TextEdit
 # ocu call get_app_state --args '{"app":"TextEdit","pid":1234}'
 

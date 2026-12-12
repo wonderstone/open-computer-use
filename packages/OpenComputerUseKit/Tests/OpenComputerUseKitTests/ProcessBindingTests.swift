@@ -75,6 +75,16 @@ final class ProcessBindingTests: XCTestCase {
         }
     }
 
+    func testSharedFixtureBindingRefusedBeforeReadingOrSending() throws {
+        let app = RunningAppDescriptor(name: FixtureBridge.appName, bundleIdentifier: bundle,
+                                       pid: 99, runningApplication: .current)
+        try AppDiscovery.$requestedPID.withValue(99) {
+            XCTAssertThrowsError(try AppDiscovery.resolveRunning(bundle, applications: [app]))
+        }
+        XCTAssertThrowsError(try AppDiscovery.resolveRunning(bundle, applications: [app], windowID: 42, owner: { _ in 99 }))
+        XCTAssertEqual(try AppDiscovery.resolveRunning(bundle, applications: [app]).pid, 99)
+    }
+
     func testSnapshotPIDCLI() throws {
         XCTAssertEqual(try parseOpenComputerUseCLI(arguments: ["snapshot", "--pid", "99", "Twin"]),
                        .snapshot(app: "Twin", pid: 99))

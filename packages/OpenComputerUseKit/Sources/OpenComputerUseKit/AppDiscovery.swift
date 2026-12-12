@@ -185,6 +185,10 @@ enum AppDiscovery {
             }
             throw ComputerUseError.appNotFound(query)
         }
+        // The fixture bridge uses a shared file and broadcast notifications, not PID delivery.
+        if pid != nil && app.name == FixtureBridge.appName {
+            throw ComputerUseError.invalidArguments("The shared fixture bridge does not support process binding.")
+        }
         return app
     }
 

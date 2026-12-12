@@ -142,7 +142,7 @@ open-computer-use call list_apps
 ocu call list_apps
 open-computer-use call get_app_state --args '{"app":"TextEdit"}'
 
-# On macOS, every tool taking an app accepts an optional integer pid in its JSON arguments. Set it on the batch, never individual steps. The process must match the app and any query or OCR window_id. Without a pid, a pinned window selects its owner. Otherwise equally ranked instances prefer the frontmost process, then an on-screen window. Reobserve after switching processes.
+# On macOS, every tool taking an app accepts an optional integer pid in its JSON arguments. Set it on the batch, never individual steps. The process must match the app and any query or OCR window_id. Without a pid, a pinned window selects its owner. Otherwise equally ranked instances prefer the frontmost process, then an on-screen window. Pass the pid returned by query or OCR to follow-up actions. Reobserve after switching processes. Shared fixture broadcasts cannot use PID binding.
 # ocu snapshot --pid 1234 TextEdit
 # ocu call get_app_state --args '{"app":"TextEdit","pid":1234}'
 

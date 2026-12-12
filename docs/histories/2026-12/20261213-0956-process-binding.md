@@ -15,3 +15,7 @@ agent. Snapshot now uses the same executable-identity check as call/MCP.
 The JavaScript binding carries the same PID through initial observation and
 follow-up actions. Explicit PID calls disable global pointer delivery,
 including when global pointer fallbacks are enabled by the operator.
+
+Focused review corrections: expose the selected pid in query and OCR for
+subsequent actions, reject unsupported PID requests on non-macOS JS
+clients and reject pinned shared-fixture paths before reading or posting.

@@ -37,7 +37,7 @@ The runtime exposes an asynchronous app-bound API:
 
 - \`await cua.getState({ emit? })\`: list current apps.
 - \`await cua.listApps({ emit? })\`: list current apps.
-- \`await cua.getApp(nameOrBundleID, { initialState?, pid? })\`: bind an app; initialState defaults to true. Use false for a lightweight binding before query.
+- \`await cua.getApp(nameOrBundleID, { initialState?, pid? })\`: bind an app; pid is macOS-only. Pass the pid returned by query when rebinding a specific window owner. initialState defaults to true. Use false for a lightweight binding before query.
 - \`await app.query({ text?, role?, exact?, limit?, maxNodes?, windowId? })\`: macOS-only AX lookup; returns matches and truncation metadata, with indexes usable in this native session.
 - \`await app.getAXState({ emit?, textLimit?, maxTreeNodes?, maxTreeDepth?, windowPlacement? })\`
 - \`await app.getScreenshot({ emit? })\`
@@ -305,7 +305,7 @@ function optionsToKeyArgs(options = {}) {
   return args;
 }
 
-export function createCuaApi(native, activeOutput) {
+export function createCuaApi(native, activeOutput, platform = process.platform) {
   let docsEmitted = false;
   async function call(tool, args = {}) {
     const result = await native.request("tools/call", { name: tool, arguments: args });
@@ -430,6 +430,9 @@ export function createCuaApi(native, activeOutput) {
       if (typeof app !== "string" || !app.trim()) throw new Error("getApp requires an app name or bundle ID");
       if (!isPlainObject(options) || (options.initialState !== undefined && typeof options.initialState !== "boolean")) throw new Error("initialState must be true or false");
       const pid = options.pid;
+      if (pid !== undefined && platform !== "darwin") {
+        throw new Error("pid binding requires the macOS runtime");
+      }
       if (pid !== undefined && (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff)) {
         throw new Error("pid must be a positive 32-bit integer");
       }

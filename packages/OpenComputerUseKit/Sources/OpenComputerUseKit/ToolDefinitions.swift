@@ -112,7 +112,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "query",
-            description: "Targeted accessibility lookup: find controls in the app's current window using bounded AX traversal, with no full snapshot and no screenshot. Returns matches with truncated, stop_reason, visited_nodes and window_id metadata. Each match has a session-local `index` usable by the element actions (click, set_value, scroll, perform_secondary_action). Requires text and/or role. Only queries already-running apps; indexes expire after 120 seconds. This tool is part of plugin `Computer Use`.",
+            description: "Targeted accessibility lookup: find controls in the app's current window using bounded AX traversal, with no full snapshot and no screenshot. Pass the returned pid to follow-up actions. Returns matches with truncated, stop_reason, visited_nodes and window_id metadata. Each match has a session-local `index` usable by the element actions (click, set_value, scroll, perform_secondary_action). Requires text and/or role. Only queries already-running apps; indexes expire after 120 seconds. This tool is part of plugin `Computer Use`.",
             annotations: readOnlyAnnotations(),
             inputSchema: objectSchema(
                 properties: [
@@ -132,7 +132,7 @@ public enum ToolDefinitions {
         ),
         ToolDefinition(
             name: "ocr",
-            description: "Explicit macOS vision fallback for text absent from accessibility. Recognizes English and Simplified Chinese locally in one pinned window's screenshot. Use query to obtain its window_id. Returns up to 100 matches and a truncation flag. Match centers are top-left screenshot pixels for a same-session coordinate click on that app. Re-observe after a layout change. A successful call refreshes screenshot state and invalidates prior element indexes.",
+            description: "Explicit macOS vision fallback for text absent from accessibility. Recognizes English and Simplified Chinese locally in one pinned window's screenshot. Use query to obtain its window_id. Returns up to 100 matches and a truncation flag. Pass the returned pid to follow-up clicks. Match centers are top-left screenshot pixels for a same-session coordinate click on that app. Re-observe after a layout change. A successful call refreshes screenshot state and invalidates prior element indexes.",
             annotations: readOnlyAnnotations(),
             inputSchema: objectSchema(
                 properties: [

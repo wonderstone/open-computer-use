@@ -1416,7 +1416,7 @@ public final class ComputerUseService {
         let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
         try requireUsableComputerUseSession()
         let matches = result.records.map { registerTargetedElement(record: $0, context: context, criteria: criteria) }
-        return ["matches": matches, "truncated": result.truncated,
+        return ["pid": Int(app.pid), "matches": matches, "truncated": result.truncated,
                 "stop_reason": result.stopReason ?? "complete", "visited_nodes": result.visitedNodes,
                 "window_id": context.windowID.map { Int($0) } ?? 0,
                 "max_nodes": criteria.maxNodes, "limit": criteria.limit]
