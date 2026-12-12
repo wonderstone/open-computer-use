@@ -1362,6 +1362,9 @@ public final class ComputerUseService {
         try requireUsableComputerUseSession()
         let app = try AppDiscovery.resolveRunning(query)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
+        if batchActionWindow != nil {
+            try validateBatchActionWindow(for: liteSnapshot(context: context, elements: [:]))
+        }
         let criteria = TargetedAX.Criteria(text: text, exact: exact, role: role,
                                           limit: min(100, max(1, limit)), maxNodes: min(5000, max(1, maxNodes)))
         let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
@@ -1480,6 +1483,8 @@ public final class ComputerUseService {
             observation: observation
         )
 
+        // Check the resolved window, not just the one seen before dispatch.
+        try validateBatchActionWindow(for: snapshot)
         rememberSnapshot(snapshot, for: query)
         return snapshot
     }
