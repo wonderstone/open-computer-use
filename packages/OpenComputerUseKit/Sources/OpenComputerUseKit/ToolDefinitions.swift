@@ -62,7 +62,7 @@ public enum ToolDefinitions {
                                 "tool": stringProperty(description: "Operation to run", enumValues: ComputerUseBatch.tools.sorted()),
                                 "arguments": [
                                     "type": "object",
-                                    "description": "Arguments from the operation's own input schema, omitting app.",
+                                    "description": "Arguments from the operation's own input schema, omitting app and pid.",
                                 ],
                             ],
                             required: ["tool", "arguments"]
@@ -260,6 +260,13 @@ public enum ToolDefinitions {
 }
 
 private func objectSchema(properties: [String: Any], required: [String]) -> [String: Any] {
+    var properties = properties
+    if properties["app"] != nil {
+        properties["pid"] = [
+            "type": "integer", "minimum": 1, "maximum": Int32.max,
+            "description": "Exact running process for app. Must also own window_id if supplied. Shared by all batch steps.",
+        ] as [String: Any]
+    }
     var schema: [String: Any] = [
         "type": "object",
         "properties": properties,

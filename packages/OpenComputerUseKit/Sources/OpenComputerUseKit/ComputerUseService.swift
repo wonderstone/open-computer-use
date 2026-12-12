@@ -800,8 +800,15 @@ public final class ComputerUseService {
         textLimit: SnapshotTextLimit = .defaults,
         treeLimits: AccessibilityTreeLimits = .defaults,
         windowPlacement: WindowPlacement = .keep,
-        observation: SnapshotObservationOptions = .defaults
+        observation: SnapshotObservationOptions = .defaults,
+        pid: pid_t? = nil
     ) throws -> ToolCallResult {
+        if let pid {
+            return try AppDiscovery.$requestedPID.withValue(pid) {
+                try getAppState(app: query, textLimit: textLimit, treeLimits: treeLimits,
+                                windowPlacement: windowPlacement, observation: observation)
+            }
+        }
         if windowPlacement == .agentDisplay { try VirtualDisplayConfig.current.requireEnabled() }
         try observation.validate()
         guard windowPlacement != .keep else {
@@ -1394,7 +1401,7 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("query text and role must be at most 1000 UTF-16 code units")
         }
         try requireUsableComputerUseSession()
-        let app = try AppDiscovery.resolveRunning(query)
+        let app = try AppDiscovery.resolveRunning(query, windowID: windowID)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         if batchActionWindow != nil {
             try validateBatchActionWindow(for: liteSnapshot(context: context, elements: [:]))
@@ -1504,6 +1511,12 @@ public final class ComputerUseService {
 
     func currentSnapshot(for query: String) throws -> AppSnapshot {
         if let snapshot = snapshotsByApp[query.lowercased()] {
+            if snapshot.mode != .fixture || AppDiscovery.requestedPID != nil {
+                let selected = try AppDiscovery.resolveRunning(query)
+                guard TargetedAppIdentity(app: snapshot.app) == TargetedAppIdentity(app: selected) else {
+                    throw ComputerUseError.stateUnavailable("Cached state belongs to another process. Call get_app_state with the selected pid before acting.")
+                }
+            }
             if snapshot.mode != .fixture {
                 do {
                     try requireUsableComputerUseSession()

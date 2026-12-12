@@ -90,6 +90,14 @@ final class SelectiveObservationTests: XCTestCase {
         XCTAssertEqual(ax.screenshotNote, SnapshotObservationOptions.screenshotOmittedNote)
     }
 
+    func testPinnedActionRejectsCachedAliasFromAnotherPID() throws {
+        let service = ComputerUseService()
+        service.rememberSnapshot(snapshot(pid: 42), for: "com.apple.finder")
+        try AppDiscovery.$requestedPID.withValue(Int32.max) {
+            XCTAssertThrowsError(try service.currentSnapshot(for: "com.apple.finder"))
+        }
+    }
+
     func testScreenshotOnlyInvalidatesOlderAliasesAcrossPIDChangeAndAXRestoresIndexes() throws {
         let service = ComputerUseService()
         service.rememberSnapshot(snapshot(), for: "older-query")

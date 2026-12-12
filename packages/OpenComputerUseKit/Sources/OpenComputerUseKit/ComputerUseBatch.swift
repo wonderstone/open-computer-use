@@ -23,7 +23,7 @@ enum ComputerUseBatch {
         currentWindow: (String) throws -> BatchWindow,
         call: (OpenComputerUseCallSpec, BatchWindow?, Bool) throws -> ToolCallResult
     ) throws -> ToolCallResult {
-        guard Set(arguments.keys) == ["app", "steps"],
+        guard Set(arguments.keys).subtracting(["pid"]) == ["app", "steps"],
               let app = arguments["app"] as? String,
               !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let items = arguments["steps"] as? [Any],
@@ -102,7 +102,7 @@ enum ComputerUseBatch {
             }
         }
         for (key, value) in arguments {
-            guard key != "app", let property = properties[key] else {
+            guard key != "app", key != "pid", let property = properties[key] else {
                 throw ComputerUseError.invalidArguments("Unsupported argument for batch step \(tool): \(key)")
             }
             if key == "element_index" {

@@ -49,7 +49,7 @@ enum WindowTextRecognition {
 extension ComputerUseService {
     func ocr(app query: String, windowID: CGWindowID) throws -> [String: Any] {
         try requireUsableComputerUseSession()
-        let app = try AppDiscovery.resolveRunning(query)
+        let app = try AppDiscovery.resolveRunning(query, windowID: windowID)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         guard context.windowID == windowID,
               let first = WindowCapture.resolve(for: app.pid, exactWindowID: windowID) else {

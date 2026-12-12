@@ -65,9 +65,9 @@ enum OpenComputerUseMain {
         case .listApps:
             let service = ComputerUseService()
             print(service.listApps().primaryText ?? "")
-        case let .snapshot(app, textLimit, treeLimits, observation):
+        case let .snapshot(app, textLimit, treeLimits, observation, pid):
             let service = ComputerUseService()
-            print(try service.getAppState(app: app, textLimit: textLimit, treeLimits: treeLimits, observation: observation).textContent)
+            print(try service.getAppState(app: app, textLimit: textLimit, treeLimits: treeLimits, observation: observation, pid: pid).textContent)
         case let .call(invocation):
             // No NSApplication here, so no drawn cursor: it would vanish with this
             // process, and playing it inline held every click for its glide.

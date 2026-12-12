@@ -142,6 +142,10 @@ open-computer-use call list_apps
 ocu call list_apps
 open-computer-use call get_app_state --args '{"app":"TextEdit"}'
 
+# On macOS, every tool taking an app accepts an optional integer pid in its JSON arguments. Set it on the batch, never individual steps. The process must match the app and any query or OCR window_id. Without a pid, a pinned window selects its owner. Otherwise equally ranked instances prefer the frontmost process, then an on-screen window. Reobserve after switching processes.
+# ocu snapshot --pid 1234 TextEdit
+# ocu call get_app_state --args '{"app":"TextEdit","pid":1234}'
+
 # Run a sequence in one process so element_index state can be reused
 # Sequence runs sleep 1s between successful operations by default
 open-computer-use call --calls '[{"tool":"get_app_state","args":{"app":"TextEdit"}},{"tool":"press_key","args":{"app":"TextEdit","key":"Return"}}]'

@@ -136,6 +136,10 @@ open-computer-use call list_apps
 ocu call list_apps
 open-computer-use call get_app_state --args '{"app":"TextEdit"}'
 
+# macOS 上所有带 app 的工具均可在 JSON 参数中传整数 pid。批量操作只在顶层传入。进程须与应用及 query 或 OCR 指定的 window_id 一致。未指定 pid 时先按窗口归属选择；没有指定窗口且匹配等级相同时优先前台实例，其次选择有在屏窗口的实例。切换进程后请重新获取状态。
+# ocu snapshot --pid 1234 TextEdit
+# ocu call get_app_state --args '{"app":"TextEdit","pid":1234}'
+
 # 在同一个进程里编排连续动作，复用 get_app_state 拿到的 element_index
 # 连续动作默认会在成功的相邻操作之间 sleep 1 秒
 open-computer-use call --calls '[{"tool":"get_app_state","args":{"app":"TextEdit"}},{"tool":"press_key","args":{"app":"TextEdit","key":"Return"}}]'
