@@ -48,7 +48,20 @@ public final class ComputerUseToolDispatcher {
         // Calls run on threads whose autorelease pool never drains (the stdio read loop, an
         // app-agent connection), so without one per call every screenshot's bitmap and
         // encoded data stayed alive for the whole session.
-        try autoreleasepool { try dispatchTool(name: name, arguments: arguments) }
+        try autoreleasepool {
+            guard let rawPID = arguments["pid"] else {
+                return try dispatchTool(name: name, arguments: arguments)
+            }
+            guard let number = rawPID as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let pid = pid_t(exactly: number.doubleValue), pid > 0 else {
+                throw ComputerUseError.invalidArguments("pid must be a positive 32-bit integer")
+            }
+            let app = try requireString("app", in: arguments)
+            return try AppDiscovery.$requestedPID.withValue(pid) {
+                _ = try AppDiscovery.resolveRunning(app)
+                return try dispatchTool(name: name, arguments: arguments)
+            }
+        }
     }
 
     private func dispatchTool(name: String, arguments: [String: Any]) throws -> ToolCallResult {

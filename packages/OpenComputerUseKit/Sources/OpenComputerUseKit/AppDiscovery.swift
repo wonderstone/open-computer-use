@@ -144,18 +144,56 @@ enum AppDiscovery {
             }
     }
 
-    static func resolveRunning(_ query: String, applications: [RunningAppDescriptor]? = nil) throws -> RunningAppDescriptor {
+    // Synchronous tool calls and their nested batch steps share a binding, never a process-global PID.
+    @TaskLocal static var requestedPID: pid_t?
+
+    static func windowOwner(_ id: CGWindowID) -> pid_t? {
+        let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+        return windows?.first { $0[kCGWindowNumber as String] as? CGWindowID == id }?[kCGWindowOwnerPID as String] as? pid_t
+    }
+
+    private static func visibleOwners() -> [pid_t] {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return windows.compactMap { window in
+            guard window[kCGWindowLayer as String] as? Int == 0,
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+            return window[kCGWindowOwnerPID as String] as? pid_t
+        }
+    }
+
+    static func resolveRunning(
+        _ query: String, applications: [RunningAppDescriptor]? = nil,
+        windowID: CGWindowID? = nil, owner: (CGWindowID) -> pid_t? = windowOwner
+    ) throws -> RunningAppDescriptor {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if let bundleIdentifier = blockedBundleIdentifier(forQuery: query) {
             throw AppSafetyPolicy.permissionDenied(bundleIdentifier: bundleIdentifier)
         }
-        guard let app = resolvedRunningApp(in: applications ?? runningApps(), matching: query) else {
+        var pid = requestedPID
+        if let windowID {
+            guard let actual = owner(windowID), pid == nil || pid == actual else {
+                throw ComputerUseError.stateUnavailable("Unknown window_id or conflicting pid. Observe the app again.")
+            }
+            pid = actual
+        }
+        let running = applications ?? runningApps()
+        let candidates = pid.map { id in running.filter { $0.pid == id } } ?? running
+        guard let app = resolvedRunningApp(in: candidates, matching: query) else {
+            if let pid {
+                throw ComputerUseError.invalidArguments("No running instance of the requested app matches pid \(pid).")
+            }
             throw ComputerUseError.appNotFound(query)
+        }
+        // The fixture bridge uses a shared file and broadcast notifications, not PID delivery.
+        if pid != nil && app.name == FixtureBridge.appName {
+            throw ComputerUseError.invalidArguments("The shared fixture bridge does not support process binding.")
         }
         return app
     }
 
     static func resolve(_ query: String) throws -> RunningAppDescriptor {
+        if requestedPID != nil { return try resolveRunning(query) }
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let running = runningApps()
 
@@ -184,65 +222,56 @@ enum AppDiscovery {
         let name: String
         let executableName: String?
         let isRegularApp: Bool
-    }
 
-    private static func resolvedRunningApp(in descriptors: [RunningAppDescriptor], matching query: String) -> RunningAppDescriptor? {
-        if isBundleIdentifierQuery(query) {
-            return descriptors.first(where: { descriptor in
-                descriptor.bundleIdentifier?.caseInsensitiveCompare(query) == .orderedSame
-            })
-        }
-
-        let allowed = descriptors.filter { descriptor in
-            !AppSafetyPolicy.isBlocked(bundleIdentifier: descriptor.bundleIdentifier)
-        }
-        let candidates = allowed.map { descriptor in
-            ResolutionCandidate(
-                name: descriptor.name,
-                executableName: descriptor.runningApplication.executableURL?.deletingPathExtension().lastPathComponent,
-                isRegularApp: descriptor.runningApplication.activationPolicy == .regular
-            )
-        }
-
-        guard let index = bestResolutionIndex(of: candidates, matching: query) else {
+        func rank(matching query: String) -> Int? {
+            if name.caseInsensitiveCompare(query) == .orderedSame { return isRegularApp ? 0 : 2 }
+            if executableName?.caseInsensitiveCompare(query) == .orderedSame { return isRegularApp ? 1 : 3 }
             return nil
         }
+    }
 
-        return allowed[index]
+    static func resolvedRunningApp(
+        in descriptors: [RunningAppDescriptor], matching query: String,
+        frontmost: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        active: (RunningAppDescriptor) -> Bool = { $0.runningApplication.isActive },
+        visible: () -> [pid_t] = visibleOwners
+    ) -> RunningAppDescriptor? {
+        let bundle = isBundleIdentifierQuery(query)
+        var matches: [RunningAppDescriptor] = []
+        var best = Int.max
+        for app in descriptors where !AppSafetyPolicy.isBlocked(bundleIdentifier: app.bundleIdentifier) {
+            let rank: Int
+            if bundle {
+                guard app.bundleIdentifier?.caseInsensitiveCompare(query) == .orderedSame else { continue }
+                rank = 0
+            } else {
+                let candidate = ResolutionCandidate(
+                    name: app.name,
+                    executableName: app.runningApplication.executableURL?.deletingPathExtension().lastPathComponent,
+                    isRegularApp: app.runningApplication.activationPolicy == .regular
+                )
+                guard let score = candidate.rank(matching: query) else { continue }
+                rank = score
+            }
+            if rank < best {
+                matches.removeAll()
+                best = rank
+            }
+            if rank == best { matches.append(app) }
+        }
+        guard matches.count > 1 else { return matches.first }
+        if let pid = frontmost(), let front = matches.first(where: { $0.pid == pid }) { return front }
+        if let front = matches.first(where: active) { return front }
+        for pid in visible() {
+            if let app = matches.first(where: { $0.pid == pid }) { return app }
+        }
+        return matches.first
     }
 
     static func bestResolutionIndex(of candidates: [ResolutionCandidate], matching query: String) -> Int? {
-        var best: (rank: Int, index: Int)?
-
-        for (index, candidate) in candidates.enumerated() {
-            let rank: Int?
-            if candidate.isRegularApp, candidate.name.caseInsensitiveCompare(query) == .orderedSame {
-                rank = 0
-            } else if candidate.isRegularApp, candidate.executableName?.caseInsensitiveCompare(query) == .orderedSame {
-                rank = 1
-            } else if candidate.name.caseInsensitiveCompare(query) == .orderedSame {
-                rank = 2
-            } else if candidate.executableName?.caseInsensitiveCompare(query) == .orderedSame {
-                rank = 3
-            } else {
-                rank = nil
-            }
-
-            guard let rank else {
-                continue
-            }
-
-            if let current = best, rank >= current.rank {
-                continue
-            }
-
-            best = (rank, index)
-            if rank == 0 {
-                break
-            }
-        }
-
-        return best?.index
+        candidates.indices.compactMap { index in
+            candidates[index].rank(matching: query).map { (index, $0) }
+        }.min { $0.1 < $1.1 }?.0
     }
 
     private static func userFacingRunningApps() -> [RunningAppDescriptor] {

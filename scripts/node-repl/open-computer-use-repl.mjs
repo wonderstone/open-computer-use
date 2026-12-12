@@ -37,7 +37,7 @@ The runtime exposes an asynchronous app-bound API:
 
 - \`await cua.getState({ emit? })\`: list current apps.
 - \`await cua.listApps({ emit? })\`: list current apps.
-- \`await cua.getApp(nameOrBundleID, { initialState? })\`: bind an app; initialState defaults to true. Use false for a lightweight binding before query.
+- \`await cua.getApp(nameOrBundleID, { initialState?, pid? })\`: bind an app; pid is macOS-only. Pass the pid returned by query when rebinding a specific window owner. initialState defaults to true. Use false for a lightweight binding before query.
 - \`await app.query({ text?, role?, exact?, limit?, maxNodes?, windowId? })\`: macOS-only AX lookup; returns matches and truncation metadata, with indexes usable in this native session.
 - \`await app.getAXState({ emit?, textLimit?, maxTreeNodes?, maxTreeDepth?, windowPlacement? })\`
 - \`await app.getScreenshot({ emit? })\`
@@ -305,7 +305,7 @@ function optionsToKeyArgs(options = {}) {
   return args;
 }
 
-export function createCuaApi(native, activeOutput) {
+export function createCuaApi(native, activeOutput, platform = process.platform) {
   let docsEmitted = false;
   async function call(tool, args = {}) {
     const result = await native.request("tools/call", { name: tool, arguments: args });
@@ -325,7 +325,7 @@ export function createCuaApi(native, activeOutput) {
     activeOutput().write(computerUseGuidance(), "cua.core");
     docsEmitted = true;
   }
-  function appBinding(app) {
+  function appBinding(targetApp) {
     return Object.freeze({
       async query(options = {}) {
         if (!isPlainObject(options)) throw new Error("app.query expects an options object");
@@ -340,28 +340,28 @@ export function createCuaApi(native, activeOutput) {
         for (const key of ["limit", "maxNodes", "windowId"]) {
           if (options[key] !== undefined && (!Number.isSafeInteger(options[key]) || options[key] < 1 || (key === "windowId" && options[key] > 0xffffffff))) throw new Error(`${key} must be a positive integer${key === "windowId" ? " up to 4294967295" : ""}`);
         }
-        const result = await call("query", { app, text: options.text, role: options.role, exact: options.exact,
+        const result = await call("query", { ...targetApp, text: options.text, role: options.role, exact: options.exact,
                                              limit: options.limit, max_nodes: options.maxNodes, window_id: options.windowId });
         const response = JSON.parse(toolResultText(result));
         if (!isPlainObject(response) || !Array.isArray(response.matches) || typeof response.truncated !== "boolean" || typeof response.stop_reason !== "string") throw new Error("Invalid query response");
         return response;
       },
       async getAXState(options = {}) {
-        const result = await call("get_app_state", { app, ...optionsToSnapshotArgs(options) });
+        const result = await call("get_app_state", { ...targetApp, ...optionsToSnapshotArgs(options) });
         const text = toolResultText(result);
         await emitText(text, options);
         return text;
       },
       async getScreenshot(options = {}) {
-        const result = await call("get_app_state", { app, include_screenshot: true, ...optionsToSnapshotArgs(options), text_limit: 1 });
+        const result = await call("get_app_state", { ...targetApp, include_screenshot: true, ...optionsToSnapshotArgs(options), text_limit: 1 });
         const image = toolResultImages(result)[0];
-        if (!image) throw new Error(`Screenshot unavailable for ${app}`);
+        if (!image) throw new Error(`Screenshot unavailable for ${targetApp.app}`);
         const bytes = Buffer.from(image.data, "base64");
         await emitImages([image], options);
         return bytes;
       },
       async getAXStateAndScreenshot(options = {}) {
-        const result = await call("get_app_state", { app, include_screenshot: true, ...optionsToSnapshotArgs(options) });
+        const result = await call("get_app_state", { ...targetApp, include_screenshot: true, ...optionsToSnapshotArgs(options) });
         const state = toolResultText(result);
         const images = toolResultImages(result);
         await emitText(state, options);
@@ -375,15 +375,15 @@ export function createCuaApi(native, activeOutput) {
           : target !== null && typeof target === "object" && "x" in target && "y" in target
             ? { x: target.x, y: target.y }
             : { element_index: target };
-        await call("click", { app, ...targetArgs, ...optionsToClickArgs(options) });
+        await call("click", { ...targetApp, ...targetArgs, ...optionsToClickArgs(options) });
       },
-      async drag(from, to) { await call("drag", { app, from_x: from[0], from_y: from[1], to_x: to[0], to_y: to[1] }); },
-      async pressKey(key, options = {}) { await call("press_key", { app, key, ...optionsToKeyArgs(options) }); },
+      async drag(from, to) { await call("drag", { ...targetApp, from_x: from[0], from_y: from[1], to_x: to[0], to_y: to[1] }); },
+      async pressKey(key, options = {}) { await call("press_key", { ...targetApp, key, ...optionsToKeyArgs(options) }); },
       async scroll(target, direction, pages = 1) {
         if (Array.isArray(target)) throw new Error("coordinate scroll is not supported by this Open Computer Use runtime");
-        await call("scroll", { app, element_index: target, direction, pages });
+        await call("scroll", { ...targetApp, element_index: target, direction, pages });
       },
-      async setValue(elementIndex, value) { await call("set_value", { app, element_index: elementIndex, value }); },
+      async setValue(elementIndex, value) { await call("set_value", { ...targetApp, element_index: elementIndex, value }); },
       async selectText(elementIndex, text, options = {}) {
         const index = typeof elementIndex === "string" && /^(0|[1-9]\d*)$/u.test(elementIndex) ? Number(elementIndex) : elementIndex;
         if (!Number.isSafeInteger(index) || index < 0) throw new Error("selectText requires a non-negative integer element index");
@@ -398,11 +398,11 @@ export function createCuaApi(native, activeOutput) {
         if (options.selection !== undefined && !["text", "cursor_before", "cursor_after"].includes(options.selection)) {
           throw new Error("selection must be text, cursor_before or cursor_after");
         }
-        await call("select_text", { app, element_index: elementIndex, text,
+        await call("select_text", { ...targetApp, element_index: elementIndex, text,
           prefix: options.prefix, suffix: options.suffix, selection: options.selection });
       },
-      async typeText(text, options = {}) { await call("type_text", { app, text, ...optionsToKeyArgs(options) }); },
-      async performSecondaryAction(elementIndex, action) { await call("perform_secondary_action", { app, element_index: elementIndex, action }); },
+      async typeText(text, options = {}) { await call("type_text", { ...targetApp, text, ...optionsToKeyArgs(options) }); },
+      async performSecondaryAction(elementIndex, action) { await call("perform_secondary_action", { ...targetApp, element_index: elementIndex, action }); },
     });
   }
   const api = {
@@ -429,12 +429,20 @@ export function createCuaApi(native, activeOutput) {
     async getApp(app, options = {}) {
       if (typeof app !== "string" || !app.trim()) throw new Error("getApp requires an app name or bundle ID");
       if (!isPlainObject(options) || (options.initialState !== undefined && typeof options.initialState !== "boolean")) throw new Error("initialState must be true or false");
+      const pid = options.pid;
+      if (pid !== undefined && platform !== "darwin") {
+        throw new Error("pid binding requires the macOS runtime");
+      }
+      if (pid !== undefined && (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff)) {
+        throw new Error("pid must be a positive 32-bit integer");
+      }
+      const target = pid === undefined ? { app } : { app, pid };
       await emitDocs();
       if (options.initialState !== false) {
-        const result = await call("get_app_state", { app, text_limit: "max" });
+        const result = await call("get_app_state", { ...target, text_limit: "max" });
         await emitText(toolResultText(result));
       }
-      return appBinding(app);
+      return appBinding(target);
     },
     async rewriteDocumentation() { activeOutput().write(computerUseGuidance(), "cua.core"); },
   };

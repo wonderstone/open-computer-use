@@ -49,6 +49,9 @@ func validateClickMethod(
         throw ComputerUseError.message("click_method 'accessibility' requires element_index")
     }
 
+    if method == .global, AppDiscovery.requestedPID != nil {
+        throw ComputerUseError.invalidArguments("click_method 'global' cannot target a specific pid")
+    }
     if method == .global, !globalPointerFallbacksEnabled(environment: environment) {
         throw ComputerUseError.message(
             "click_method 'global' requires OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1 because it may move the system pointer and change foreground focus"
@@ -242,6 +245,8 @@ func inputFallbackDebugEnabled(environment: [String: String]) -> Bool {
 }
 
 func globalPointerFallbacksEnabled(environment: [String: String]) -> Bool {
+    // Desktop-wide HID cannot guarantee the requested process receives the event.
+    guard AppDiscovery.requestedPID == nil else { return false }
     guard let rawValue = environment["OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS"]?
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .lowercased()
@@ -800,8 +805,15 @@ public final class ComputerUseService {
         textLimit: SnapshotTextLimit = .defaults,
         treeLimits: AccessibilityTreeLimits = .defaults,
         windowPlacement: WindowPlacement = .keep,
-        observation: SnapshotObservationOptions = .defaults
+        observation: SnapshotObservationOptions = .defaults,
+        pid: pid_t? = nil
     ) throws -> ToolCallResult {
+        if let pid {
+            return try AppDiscovery.$requestedPID.withValue(pid) {
+                try getAppState(app: query, textLimit: textLimit, treeLimits: treeLimits,
+                                windowPlacement: windowPlacement, observation: observation)
+            }
+        }
         if windowPlacement == .agentDisplay { try VirtualDisplayConfig.current.requireEnabled() }
         try observation.validate()
         guard windowPlacement != .keep else {
@@ -1394,7 +1406,7 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("query text and role must be at most 1000 UTF-16 code units")
         }
         try requireUsableComputerUseSession()
-        let app = try AppDiscovery.resolveRunning(query)
+        let app = try AppDiscovery.resolveRunning(query, windowID: windowID)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         if batchActionWindow != nil {
             try validateBatchActionWindow(for: liteSnapshot(context: context, elements: [:]))
@@ -1404,7 +1416,7 @@ public final class ComputerUseService {
         let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
         try requireUsableComputerUseSession()
         let matches = result.records.map { registerTargetedElement(record: $0, context: context, criteria: criteria) }
-        return ["matches": matches, "truncated": result.truncated,
+        return ["pid": Int(app.pid), "matches": matches, "truncated": result.truncated,
                 "stop_reason": result.stopReason ?? "complete", "visited_nodes": result.visitedNodes,
                 "window_id": context.windowID.map { Int($0) } ?? 0,
                 "max_nodes": criteria.maxNodes, "limit": criteria.limit]
@@ -1504,6 +1516,12 @@ public final class ComputerUseService {
 
     func currentSnapshot(for query: String) throws -> AppSnapshot {
         if let snapshot = snapshotsByApp[query.lowercased()] {
+            if snapshot.mode != .fixture || AppDiscovery.requestedPID != nil {
+                let selected = try AppDiscovery.resolveRunning(query)
+                guard TargetedAppIdentity(app: snapshot.app) == TargetedAppIdentity(app: selected) else {
+                    throw ComputerUseError.stateUnavailable("Cached state belongs to another process. Call get_app_state with the selected pid before acting.")
+                }
+            }
             if snapshot.mode != .fixture {
                 do {
                     try requireUsableComputerUseSession()

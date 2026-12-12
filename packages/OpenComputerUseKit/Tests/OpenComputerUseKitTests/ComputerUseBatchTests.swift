@@ -10,6 +10,7 @@ final class ComputerUseBatchTests: XCTestCase {
             step("batch", ["steps": []]),
             step("list_apps", [:]),
             step("press_key", ["key": "Return", "app": "com.other.app"]),
+            step("press_key", ["key": "Return", "pid": 99]),
             step("press_key", [:]),
             step("press_key", ["key": "not-a-key"]),
             step("click", ["x": 1]),

@@ -49,7 +49,7 @@ enum WindowTextRecognition {
 extension ComputerUseService {
     func ocr(app query: String, windowID: CGWindowID) throws -> [String: Any] {
         try requireUsableComputerUseSession()
-        let app = try AppDiscovery.resolveRunning(query)
+        let app = try AppDiscovery.resolveRunning(query, windowID: windowID)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         guard context.windowID == windowID,
               let first = WindowCapture.resolve(for: app.pid, exactWindowID: windowID) else {
@@ -81,7 +81,7 @@ extension ComputerUseService {
             observation: SnapshotObservationOptions(includeAX: false, includeScreenshot: true)
         ), for: query)
         return [
-            "window_id": Int(windowID), "image_width": image.width, "image_height": image.height,
+            "pid": Int(app.pid), "window_id": Int(windowID), "image_width": image.width, "image_height": image.height,
             "coordinate_space": "screenshot_pixels_top_left", "matches": result.matches,
             "truncated": result.truncated, "element_indexes_invalidated": true,
         ]

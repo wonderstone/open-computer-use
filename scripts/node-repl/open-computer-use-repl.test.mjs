@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { JsonLinePeer, PersistentJavaScriptSession, WorkerJavaScriptSession, parseListApps, toolDefinitions, computerUseGuidance, virtualDisplayEnabled } from "./open-computer-use-repl.mjs";
+import { createCuaApi, JsonLinePeer, PersistentJavaScriptSession, WorkerJavaScriptSession, parseListApps, toolDefinitions, computerUseGuidance, virtualDisplayEnabled } from "./open-computer-use-repl.mjs";
 
 function textResult(text, isError = false, image) {
   const content = [{ type: "text", text }];
@@ -473,4 +473,24 @@ test("disabled virtual displays reject stale JS options before native dispatch",
   const restored = await session.run('await app.getAXState({ windowPlacement: "restore", emit: false });');
   assert.equal(restored.isError, false);
   assert.equal(native.calls.at(-1).arguments.window_placement, "restore");
+});
+
+test("getApp refuses unsupported PID binding before native dispatch", async () => {
+  for (const platform of ["linux", "win32"]) {
+    const native = mockNative();
+    const api = createCuaApi(native, () => ({}), platform);
+    await assert.rejects(api.getApp("Text", { pid: 99 }), /macOS runtime/);
+    assert.equal(native.calls.length, 0);
+  }
+});
+
+test("getApp binds the PID for observation and subsequent actions", { skip: process.platform !== "darwin" }, async () => {
+  const native = mockNative();
+  const session = new PersistentJavaScriptSession({ native });
+  const result = await session.run('var pinned = await cua.getApp("Text", {pid: 99}); await pinned.click(1); await pinned.getAXState();');
+  assert.equal(result.isError, false);
+  assert.deepEqual(native.calls.map(c => c.arguments.pid), [99, 99, 99]);
+  const invalid = await session.run('await cua.getApp("Text", {pid: "99"})');
+  assert.equal(invalid.isError, true);
+  assert.equal(native.calls.length, 3);
 });

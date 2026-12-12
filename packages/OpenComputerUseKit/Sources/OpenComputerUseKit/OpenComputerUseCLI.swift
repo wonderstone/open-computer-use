@@ -7,7 +7,7 @@ public enum OpenComputerUseCLICommand: Equatable {
     case lockedUseStatus(json: Bool)
     case lockedUseManagement(action: String, validation: Bool)
     case listApps
-    case snapshot(app: String, textLimit: SnapshotTextLimit = .defaults, treeLimits: AccessibilityTreeLimits = .defaults, observation: SnapshotObservationOptions = .defaults)
+    case snapshot(app: String, textLimit: SnapshotTextLimit = .defaults, treeLimits: AccessibilityTreeLimits = .defaults, observation: SnapshotObservationOptions = .defaults, pid: pid_t? = nil)
     case call(OpenComputerUseCallInvocation)
     case turnEnded(payload: String?)
     case help(command: String?)
@@ -35,11 +35,11 @@ public func shouldUseMacOSAppAgentProxy(
     switch command {
     case .launchOnboarding:
         return !runningFromLaunchServicesAppInstance
-    case .mcp, .call:
+    case .mcp, .call, .snapshot:
         // A standalone build owns its tool surface. Discovery for permission
         // onboarding must never redirect a request to another installed build.
         return sameExecutable
-    case .doctor, .lockedUseStatus, .listApps, .snapshot:
+    case .doctor, .lockedUseStatus, .listApps:
         return true
     case .lockedUseManagement, .turnEnded, .help, .version:
         return false
@@ -209,12 +209,13 @@ public func openComputerUseHelpText(command: String? = nil) -> String {
     case "snapshot":
         return """
         Usage:
-          open-computer-use snapshot [--include-ax true|false] [--include-screenshot true|false] [--text-limit <positive-int|max>] [--max-tree-nodes <positive-int>] [--max-tree-depth <positive-int>] <app>
+          open-computer-use snapshot [--pid <pid>] [--include-ax true|false] [--include-screenshot true|false] [--text-limit <positive-int|max>] [--max-tree-nodes <positive-int>] [--max-tree-depth <positive-int>] <app>
 
         Arguments:
           <app>                App name or bundle identifier to inspect.
 
         Options:
+          --pid                Require an exact running process matching the app.
           --include-ax         Include AX/focus/selection (true by default). False invalidates prior indexes.
           --include-screenshot Include screenshot capture (false by default). At least one channel must be true.
           --text-limit         Override the default 500 character text limit. Use `max` for full text.
@@ -237,6 +238,7 @@ public func openComputerUseHelpText(command: String? = nil) -> String {
           open-computer-use call --calls '[{"tool":"get_app_state","args":{"app":"TextEdit"}},{"tool":"press_key","args":{"app":"TextEdit","key":"Return"}}]'
           open-computer-use call --calls-file examples/textedit-overlay-seq.json --sleep 0.5
 
+        Tools accepting app also accept an optional integer pid in --args. Set pid on the batch, not its steps.
         The JSON array form keeps all calls in one process so follow-up actions
         can reuse the app state and element indices captured by get_app_state.
         Sequence execution stops after the first tool result with isError=true.
@@ -337,6 +339,7 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
         return .help(command: "snapshot")
     }
 
+    var pid: pid_t?
     var observation = SnapshotObservationOptions.defaults
     var app: String?
     var textLimit = SnapshotTextLimit.defaults
@@ -347,6 +350,12 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
     while index < arguments.count {
         let argument = arguments[index]
         switch argument {
+        case "--pid":
+            index += 1
+            guard pid == nil, index < arguments.count, let id = pid_t(arguments[index]), id > 0 else {
+                throw OpenComputerUseCLIError(message: "--pid requires one positive process ID", helpCommand: "snapshot")
+            }
+            pid = id
         case "--include-ax", "--include-screenshot":
             index += 1
             guard index < arguments.count, let value = Bool(arguments[index].lowercased()) else {
@@ -402,7 +411,7 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
             maxNodeCount: maxTreeNodes,
             maxDepth: maxTreeDepth
         ),
-        observation: observation
+        observation: observation, pid: pid
     )
 }
 

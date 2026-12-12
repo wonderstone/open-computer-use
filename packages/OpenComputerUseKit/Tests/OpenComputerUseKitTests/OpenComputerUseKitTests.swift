@@ -6,7 +6,7 @@ import XCTest
 final class OpenComputerUseKitTests: XCTestCase {
     func testToolCommandsOnlyProxyToTheirOwnExecutable() {
         let commands: [OpenComputerUseCLICommand] = [
-            .mcp, .call(.single(toolName: "ocr", argumentsJSON: "{}", argumentsFile: nil)),
+            .mcp, .snapshot(app: "Twin", pid: 99), .call(.single(toolName: "ocr", argumentsJSON: "{}", argumentsFile: nil)),
             .call(.single(toolName: "batch", argumentsJSON: "{}", argumentsFile: nil))
         ]
         for command in commands {
