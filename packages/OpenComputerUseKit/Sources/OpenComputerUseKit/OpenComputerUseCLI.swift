@@ -25,7 +25,8 @@ public func shouldUseMacOSAppAgentProxy(
     command: OpenComputerUseCLICommand,
     proxyDisabled: Bool,
     appBundleAvailable: Bool,
-    runningFromLaunchServicesAppInstance: Bool
+    runningFromLaunchServicesAppInstance: Bool,
+    sameExecutable: Bool = true
 ) -> Bool {
     guard !proxyDisabled, appBundleAvailable else {
         return false
@@ -34,7 +35,11 @@ public func shouldUseMacOSAppAgentProxy(
     switch command {
     case .launchOnboarding:
         return !runningFromLaunchServicesAppInstance
-    case .mcp, .doctor, .lockedUseStatus, .listApps, .snapshot, .call:
+    case .mcp, .call:
+        // A standalone build owns its tool surface. Discovery for permission
+        // onboarding must never redirect a request to another installed build.
+        return sameExecutable
+    case .doctor, .lockedUseStatus, .listApps, .snapshot:
         return true
     case .lockedUseManagement, .turnEnded, .help, .version:
         return false

@@ -27,11 +27,15 @@ enum MacOSAppAgentProxy {
     }
 
     static func shouldProxy(command: OpenComputerUseCLICommand) -> Bool {
-        shouldUseMacOSAppAgentProxy(
+        let appURL = PermissionSupport.currentAppBundleURL()
+        let agent = appURL.flatMap { Bundle(url: $0)?.executableURL }?.resolvingSymlinksInPath()
+        let caller = Bundle.main.executableURL?.resolvingSymlinksInPath()
+        return shouldUseMacOSAppAgentProxy(
             command: command,
             proxyDisabled: proxyDisabled,
-            appBundleAvailable: PermissionSupport.currentAppBundleURL() != nil,
-            runningFromLaunchServicesAppInstance: isRunningFromLaunchServicesAppInstance
+            appBundleAvailable: appURL != nil,
+            runningFromLaunchServicesAppInstance: isRunningFromLaunchServicesAppInstance,
+            sameExecutable: caller != nil && caller == agent
         )
     }
 

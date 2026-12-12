@@ -4,6 +4,21 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class OpenComputerUseKitTests: XCTestCase {
+    func testToolCommandsOnlyProxyToTheirOwnExecutable() {
+        let commands: [OpenComputerUseCLICommand] = [
+            .mcp, .call(.single(toolName: "ocr", argumentsJSON: "{}", argumentsFile: nil)),
+            .call(.single(toolName: "batch", argumentsJSON: "{}", argumentsFile: nil))
+        ]
+        for command in commands {
+            for same in [true, false] {
+                XCTAssertEqual(shouldUseMacOSAppAgentProxy(
+                    command: command, proxyDisabled: false, appBundleAvailable: true,
+                    runningFromLaunchServicesAppInstance: false, sameExecutable: same
+                ), same)
+            }
+        }
+    }
+
     func testAppAgentSocketFileNamePreservesLegacyDefault() {
         XCTAssertEqual(openComputerUseAppAgentSocketFileName(namespace: nil), "open-computer-use-agent.sock")
         XCTAssertEqual(openComputerUseAppAgentSocketFileName(namespace: "   "), "open-computer-use-agent.sock")
