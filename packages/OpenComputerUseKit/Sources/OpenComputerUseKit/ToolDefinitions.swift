@@ -48,7 +48,7 @@ public enum ToolDefinitions {
     private static let definitions: [ToolDefinition] = [
         ToolDefinition(
             name: "batch",
-            description: "Run 1–16 ordered steps against the app's current window. Observe it first and use existing element indexes or fresh screenshot coordinates (pixel clicks require click_method=sky_click). Steps share the app argument and stop at the first error or window change. A final get_app_state or query is optional. The result begins with JSON reporting completed steps, and on failure the 1-based failed step, reason and current window ID when available. Confirm the actual effect before repeating a failed or partially completed batch.",
+            description: "Run 1–16 ordered steps against the app's current window. Observe it first and use existing element indexes or fresh screenshot coordinates (pixel clicks require click_method=sky_click). Steps share the app argument and stop at the first error or window change. A final get_app_state or query is optional. The result begins with JSON reporting completed steps, and on failure the 1-based failed step, reason and current window ID when available. An observation_error after delivery counts the action as completed. Verify separately and do not replay. Avoid batch pixel clicks on sparse Canvas until P2.",
             annotations: defaultAnnotations(),
             inputSchema: objectSchema(
                 properties: [

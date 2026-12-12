@@ -17,6 +17,21 @@ final class SelectiveObservationTests: XCTestCase {
         return SnapshotBuilder.buildFixtureSnapshot(app: app(pid: pid, name: name), state: state, observation: options)
     }
 
+    func testPinnedCacheRejectsMatchingCaptureIDWithoutExactAXRoot() throws {
+        let service = ComputerUseService()
+        let old = snapshot()
+        service.rememberSnapshot(old, for: "test")
+        let wrong = AppSnapshot(app: old.app, windowTitle: "test", windowBounds: old.windowBounds,
+            targetWindowID: 7, targetWindowLayer: 0, screenshotData: nil, mode: .accessibility,
+            treeLines: ["wrong"], focusedSummary: nil, focusedElement: nil, selectedText: nil,
+            windowElement: nil, elements: [:])
+        let pin = BatchWindow(app: TargetedAppIdentity(app: old.app), id: 7)
+        try service.withBatchActionWindow(pin, suppressReadBack: false) {
+            XCTAssertThrowsError(try service.cacheValidatedSnapshot(wrong, for: "test"))
+        }
+        XCTAssertEqual(try service.currentSnapshot(for: "test").selectedText, old.selectedText)
+    }
+
     func testEmptyObservationFailsBeforeResolvingApp() {
         XCTAssertThrowsError(try ComputerUseService().getAppState(app: "missing-test-app",
             observation: .init(includeAX: false, includeScreenshot: false))) {

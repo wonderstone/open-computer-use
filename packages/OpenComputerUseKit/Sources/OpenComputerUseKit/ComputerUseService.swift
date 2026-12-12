@@ -747,7 +747,10 @@ public final class ComputerUseService {
     private func validateBatchActionWindow(for snapshot: AppSnapshot) throws {
         guard let batchActionWindow else { return }
         let current = BatchWindow(app: TargetedAppIdentity(app: snapshot.app), id: snapshot.targetWindowID)
-        guard current == batchActionWindow, current.id != nil || snapshot.mode == .fixture else {
+        // Also verify snapshots obtained before the batch, which may have used title matching.
+        let exact = snapshot.windowElement.flatMap { SkyLightSPI.shared.windowID(for: $0) }
+        guard current == batchActionWindow,
+              snapshot.mode == .fixture || (exact != nil && exact == batchActionWindow.id) else {
             throw ComputerUseError.stateUnavailable("The action's observation belongs to a different window. Observe the current window before continuing.")
         }
     }
@@ -769,7 +772,19 @@ public final class ComputerUseService {
             return .text("ok")
         }
 
-        return snapshotResult(for: try refreshSnapshot(for: query, recoveryPolicy: recoveryPolicy), style: .actionResult)
+        return try readAfterDelivery {
+            snapshotResult(for: try refreshSnapshot(for: query, recoveryPolicy: recoveryPolicy), style: .actionResult)
+        }
+    }
+
+    // Only the optional observation after successful input belongs in this scope.
+    // Delivery, identity and required effect checks must propagate their own errors.
+    func readAfterDelivery(_ observe: () throws -> ToolCallResult) throws -> ToolCallResult {
+        do { return try observe() }
+        catch {
+            guard batchActionWindow != nil else { throw error }
+            throw BatchObservationFailure(underlying: error)
+        }
     }
 
     public func listApps() -> ToolCallResult {
@@ -1015,10 +1030,13 @@ public final class ComputerUseService {
             throw ComputerUseError.invalidArguments("click requires either element_index or x/y")
         }
 
+        if batchActionWindow != nil, let note = pendingClickDeliveryNote {
+            pendingClickDeliveryNote = nil
+            throw ComputerUseError.stateUnavailable(note)
+        }
         let result = try actionResult(for: query, recoveryPolicy: clickActionSnapshotRecoveryPolicy(for: clickMethod))
         guard let note = pendingClickDeliveryNote else { return result }
         pendingClickDeliveryNote = nil
-        if batchActionWindow != nil { throw ComputerUseError.stateUnavailable(note) }
         return appendingResultNote(note, to: result)
     }
 
@@ -1137,10 +1155,12 @@ public final class ComputerUseService {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.typeTextWithSkyLight(text, windowID: target.windowID, pid: target.pid)
             if suppressBatchReadBack { return .text("ok") }
-            return snapshotResult(
-                for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            return try readAfterDelivery {
+                snapshotResult(
+                    for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
+                    style: .actionResult
+                )
+            }
         }
 
         // The focus now, not at the snapshot's read: a key since then (⌘S opening a save sheet,
@@ -1184,10 +1204,12 @@ public final class ComputerUseService {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.pressKeyWithSkyLight(key, windowID: target.windowID, pid: target.pid)
             if suppressBatchReadBack { return .text("ok") }
-            return snapshotResult(
-                for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            return try readAfterDelivery {
+                snapshotResult(
+                    for: try refreshSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
+                    style: .actionResult
+                )
+            }
         }
 
         try InputSimulation.pressKey(key, pid: snapshot.app.pid)
@@ -1474,19 +1496,22 @@ public final class ComputerUseService {
         recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
         observation: SnapshotObservationOptions = .defaults
     ) throws -> AppSnapshot {
-        let app = try AppDiscovery.resolve(query)
+        let app = try batchActionWindow == nil ? AppDiscovery.resolve(query) : AppDiscovery.resolveRunning(query)
         let snapshot = try SnapshotBuilder.build(
             for: app,
             textLimit: textLimit,
             treeLimits: treeLimits,
             recoveryPolicy: recoveryPolicy,
-            observation: observation
+            observation: observation,
+            pinnedWindowID: batchActionWindow?.id
         )
+        try cacheValidatedSnapshot(snapshot, for: query)
+        return snapshot
+    }
 
-        // Check the resolved window, not just the one seen before dispatch.
+    func cacheValidatedSnapshot(_ snapshot: AppSnapshot, for query: String) throws {
         try validateBatchActionWindow(for: snapshot)
         rememberSnapshot(snapshot, for: query)
-        return snapshot
     }
 
     func rememberSnapshot(_ snapshot: AppSnapshot, for query: String) {

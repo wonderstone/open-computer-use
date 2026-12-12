@@ -112,6 +112,34 @@ final class ComputerUseBatchTests: XCTestCase {
         }
     }
 
+    func testDeliveredKeyStillCountsWhenNewWindowBreaksImplicitReadBack() throws {
+        let service = ComputerUseService()
+        var delivered = 0
+        let result = try ComputerUseBatch.run(
+            arguments: arguments([step("press_key", ["key": "Return"])]),
+            toolDefinitions: ToolDefinitions.all,
+            currentWindow: { _ in self.window(delivered == 0 ? 7 : 8) },
+            call: { _, pin, suppress in
+                try service.withBatchActionWindow(pin, suppressReadBack: suppress) {
+                    delivered += 1
+                    return try service.readAfterDelivery {
+                        throw ComputerUseError.stateUnavailable("window changed")
+                    }
+                }
+            }
+        )
+        let info = try summary(result)
+        XCTAssertFalse(result.isError)
+        XCTAssertEqual(delivered, 1)
+        XCTAssertEqual(info["completed_steps"] as? Int, 1)
+        XCTAssertEqual(info["window_id"] as? Int, 8)
+        XCTAssertEqual(info["observation_error"] as? String, "window changed")
+        XCTAssertNil(info["failed_step"])
+        XCTAssertThrowsError(try service.readAfterDelivery { throw ComputerUseError.stateUnavailable("standalone") }) {
+            XCTAssertTrue($0 is ComputerUseError)
+        }
+    }
+
     func testFinalObservationKeepsNormalContent() throws {
         let result = try ComputerUseBatch.run(
             arguments: arguments([step("press_key", ["key": "Return"]), step("get_app_state", ["include_screenshot": true])]),

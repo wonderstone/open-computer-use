@@ -92,3 +92,7 @@ pwsh -File scripts/tests/windows-observation-smoke.ps1 -NativePath "$env:TEMP/oc
 工具名为 batch。1–16 步共用 app，不允许嵌套。仅末步可显式观察。预检结构错误不执行，运行时失败立即停止。首个文本块给出 completed_steps 和已执行步骤，失败另含 failed_step（从 1 开始）、reason、window_id（无法读取时为空）。已执行的动作不回滚，不要整批重试。切窗、重排或下一步依赖上一步效果时分批复查。提交、删除等动作仍须事先授权。
 
 Canvas 坐标操作需先请求截图，批量像素点击必须显式指定 click_method=sky_click。单步 auto 可能在画布原点触发 AXPress。请核对实际效果。独立单步回读会更新快照，继续坐标点击前请重新截图。
+
+批量读取必须核对 AX 根窗口的精确 ID。无法确认时不按标题或大小猜测，也不缓存这次结果。末步动作已投递、仅隐式回读失败时，动作计入 completed_steps，返回 observation_error 和可用的 window_id，不设 failed_step。此时单独重新观察，不要重发。显式请求的观察步骤失败仍按 failed_step 报告。投递成功不保证应用已完成业务操作。
+
+**P2 完成前，不推荐在稀疏 Canvas 上批量点击坐标。** 逐次显式截图、单击并核对实际效果。

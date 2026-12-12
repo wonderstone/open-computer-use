@@ -6,6 +6,10 @@ struct BatchWindow: Equatable {
     let id: CGWindowID?
 }
 
+struct BatchObservationFailure: Error {
+    let underlying: Error
+}
+
 enum ComputerUseBatch {
     static let maximumSteps = 16
     static let tools: Set<String> = [
@@ -57,6 +61,10 @@ enum ComputerUseBatch {
                 }
                 completed.append(["step": index + 1, "tool": step.tool])
                 if final { finalContent = result.content }
+            } catch let failure as BatchObservationFailure {
+                completed.append(["step": index + 1, "tool": step.tool])
+                return try response(completed: completed, observationError: reason(for: failure.underlying),
+                                    currentWindow: try? currentWindow(app))
             } catch {
                 return try response(completed: completed, failedStep: index + 1,
                                     reason: reason(for: error), currentWindow: try? currentWindow(app))
@@ -195,10 +203,15 @@ enum ComputerUseBatch {
         completed: [[String: Any]] = [],
         failedStep: Int? = nil,
         reason: String? = nil,
+        observationError: String? = nil,
         currentWindow: BatchWindow? = nil,
         content: [ToolResultContentItem] = []
     ) throws -> ToolCallResult {
         var summary: [String: Any] = ["completed_steps": completed.count, "steps": completed]
+        if let observationError {
+            summary["observation_error"] = observationError
+            summary["window_id"] = (currentWindow?.id.map { Int($0) } as Any?) ?? NSNull()
+        }
         if let reason {
             summary["reason"] = reason
             summary["failed_step"] = (failedStep as Any?) ?? NSNull()

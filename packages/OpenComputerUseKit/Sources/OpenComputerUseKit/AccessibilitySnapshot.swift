@@ -193,11 +193,17 @@ enum SnapshotBuilder {
         textLimit: SnapshotTextLimit = .defaults,
         treeLimits: AccessibilityTreeLimits = .defaults,
         recoveryPolicy: SnapshotRecoveryPolicy = .allowActivation,
-        observation: SnapshotObservationOptions = .defaults
+        observation: SnapshotObservationOptions = .defaults,
+        pinnedWindowID: CGWindowID? = nil
     ) throws -> AppSnapshot {
         try observation.validate()
-        if app.name == FixtureBridge.appName, let fixtureState = try FixtureBridge.readState() {
-            return buildFixtureSnapshot(app: app, state: fixtureState, observation: observation)
+        if app.name == FixtureBridge.appName {
+            if let pinnedWindowID {
+                throw pinnedWindowUnavailable(pinnedWindowID)
+            }
+            if let fixtureState = try FixtureBridge.readState() {
+                return buildFixtureSnapshot(app: app, state: fixtureState, observation: observation)
+            }
         }
 
         try requireUsableComputerUseSession()
@@ -214,6 +220,7 @@ enum SnapshotBuilder {
         var focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
         var focusedWindow = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
         if focusedWindow == nil,
+           pinnedWindowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: nil) {
             focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
@@ -222,6 +229,9 @@ enum SnapshotBuilder {
 
         var rootWindow: AXUIElement
         guard let resolvedFocusedWindow = focusedWindow else {
+            if let pinnedWindowID {
+                throw pinnedWindowUnavailable(pinnedWindowID)
+            }
             throw ComputerUseError.stateUnavailable(computerUseNoWindowFoundMessage)
         }
         rootWindow = resolvedFocusedWindow
@@ -229,12 +239,19 @@ enum SnapshotBuilder {
         var windowTitle = stringValue(of: rootWindow, attribute: kAXTitleAttribute)
         // Bind the AX window to its CGWindowID directly when the SPI allows it, so
         // the tree, the capture and every element frame refer to the same window;
-        // the title/area heuristics remain the fallback.
-        var windowCapture = TimingLog.measure("snapshot.window_capture") {
-            WindowCapture.resolve(for: app.pid, exactWindowID: SkyLightSPI.shared.windowID(for: rootWindow), capture: observation.includeScreenshot)
+        // the title/area heuristics remain available for unpinned observation.
+        var windowCapture = try TimingLog.measure("snapshot.window_capture") { () -> WindowCapture? in
+            let rootID = SkyLightSPI.shared.windowID(for: rootWindow)
+            if let pinnedWindowID {
+                return try resolvePinnedCapture(pinnedWindowID, rootID: rootID) {
+                    WindowCapture.resolve(for: app.pid, exactWindowID: $0, capture: observation.includeScreenshot)
+                }
+            }
+            return WindowCapture.resolve(for: app.pid, exactWindowID: rootID, capture: observation.includeScreenshot)
                 ?? WindowCapture.resolve(for: app.pid, titleHint: windowTitle, capture: observation.includeScreenshot)
         }
         if windowCapture == nil,
+           pinnedWindowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: rootWindow) {
             focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
@@ -263,6 +280,22 @@ enum SnapshotBuilder {
             lazyWebAccessibility: lazyWebAccessibility,
             observation: observation
         )
+    }
+
+    static func resolvePinnedCapture(
+        _ windowID: CGWindowID,
+        rootID: CGWindowID?,
+        exactCapture: (CGWindowID) -> WindowCapture?
+    ) throws -> WindowCapture {
+        guard rootID == windowID,
+              let capture = exactCapture(windowID), capture.windowID == windowID else {
+            throw pinnedWindowUnavailable(windowID)
+        }
+        return capture
+    }
+
+    private static func pinnedWindowUnavailable(_ windowID: CGWindowID) -> ComputerUseError {
+        .stateUnavailable("window_id \(windowID) could not be bound to an exact AX window and current window metadata.")
     }
 
     private static func buildAccessibilitySnapshot(
@@ -547,7 +580,7 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     return manual == .success
 }
 
-private struct WindowCapture {
+struct WindowCapture {
     let windowID: CGWindowID
     let layer: Int
     let bounds: CGRect
